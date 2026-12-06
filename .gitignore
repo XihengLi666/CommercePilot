@@ -1,0 +1,11 @@
+.DS_Store
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# 本地原始需求文档，仓库使用 PROJECT_SPEC.md。
+/需求文档.md

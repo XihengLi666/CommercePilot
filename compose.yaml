@@ -1,0 +1,36 @@
+name: commercepilot
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.2-pg17
+    environment:
+      POSTGRES_DB: commercepilot
+      POSTGRES_PASSWORD: ${COMMERCEPILOT_POSTGRES_PASSWORD:-commercepilot-demo}
+      COMMERCEPILOT_CATALOG_PASSWORD: ${COMMERCEPILOT_CATALOG_PASSWORD:-catalog-demo}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations/001_catalog.sql:/docker-entrypoint-initdb.d/001_catalog.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -U postgres -d commercepilot -tAc 'SELECT 1 FROM catalog_product LIMIT 0'"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    environment:
+      COMMERCEPILOT_DATABASE_HOST: postgres
+      PGPASSWORD: ${COMMERCEPILOT_CATALOG_PASSWORD:-catalog-demo}
+    ports:
+      - "127.0.0.1:${COMMERCEPILOT_PORT:-8765}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+volumes:
+  postgres_data:

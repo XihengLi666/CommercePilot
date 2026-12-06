@@ -1,0 +1,13 @@
+{
+  "supplier_id": "A",
+  "synthetic": true,
+  "region": "CN-SH",
+  "rule": {"discount_threshold": 5, "discount_bps": 300, "shipping_cents": 0, "warranty_months": 24},
+  "inventory": [
+    {"sku": "DEV-001", "available_qty": 8, "unit_price_cents": 350000, "lead_days": 4},
+    {"sku": "AI-001", "available_qty": 6, "unit_price_cents": 1075000, "lead_days": 10},
+    {"sku": "AI-002", "available_qty": 4, "unit_price_cents": 1095000, "lead_days": 6},
+    {"sku": "NB-001", "available_qty": 10, "unit_price_cents": 289900, "lead_days": 3}
+  ],
+  "substitutes": {"AI-001": ["AI-002"]}
+}
