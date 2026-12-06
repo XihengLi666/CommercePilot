@@ -4,11 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "commercepilot"
-version = "0.1.0"
+version = "0.2.0"
 description = "本地运行的 B2B 智能采购助手"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115,<1",
+    "langchain>=1.5,<2",
+    "langchain-core>=1.9,<2",
+    "langchain-openai>=1.8,<2",
+    "langgraph>=1.2,<2",
+    "openai>=3,<4",
     "psycopg[binary]>=3.2,<4",
     "pydantic>=2.10,<3",
     "uvicorn>=0.34,<1",

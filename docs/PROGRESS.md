@@ -1,5 +1,21 @@
 # CommercePilot 交付进度
 
+## 单 Agent 与采购工作台已交付
+
+- LangChain `create_agent` 在一个图中选择商品筛选或 SKU 查询工具。页面可发送自然语言问题，查看目录结果、模拟参考价和型号规格。
+- 默认规则模型支持离线演示。可配置 OpenAI 兼容模型，已用 Qwen Plus 的实际工具调用查到 AI-001 的 12 GB 显存。
+- 单台预算、RAM、显存和 CUDA 条件在目录工具中执行。参考价来自公开合成样本，供应商的库存、交期和折扣仍在询价阶段处理。
+- FastAPI 同源提供页面与 API。页面对话暂存在当前标签页，每条请求独立，刷新后可重新开始。
+- 设计见 [ADR 0002](adr/0002-catalog-agent.md)，复现实验见 [单 Agent 学习笔记](learning/01-catalog-agent.md)。
+
+| 验收 | 实际结果 |
+| --- | --- |
+| Pytest、Ruff、JavaScript 语法及锁文件检查 | 均退出 0，13 项测试通过 |
+| `docker compose up -d --build --wait --wait-timeout 60` | 退出 0，应用和 PostgreSQL 均健康 |
+| Chrome / Playwright 桌面操作 | 退出 0，预算示例显示 5 张商品卡片，重开后键盘提交 SKU 显示 1 张卡片 |
+| Chrome / Playwright 390 px 宽度 | 退出 0，CUDA 配置示例显示 6 张商品卡片，页面无水平溢出和 JavaScript 异常 |
+| Qwen Plus 实际调用 | 退出 0，`mode=model`，`tool=get_products`，显示 12 GB 显存 |
+
 ## M0 已完成 · 初始化与本地启动
 
 - FastAPI 提供健康检查、合成目录和 Swagger UI。Compose 默认在 `127.0.0.1:8765` 发布服务，并使用 PostgreSQL 17 与 pgvector。
@@ -27,10 +43,10 @@
 
 | 阶段 | 待完成 | 完成门槛 |
 | --- | --- | --- |
-| M1 | 报价与校验规则、商品问答、LangChain 单采购 Agent 基线 | 简单查询和硬约束测试通过 |
+| M1 剩余 | 供应商报价结构、总价、可用数量、交期、有效期和版本校验 | 业务规则单测 |
 | M2 | MCP 与混合检索 | 真实 MCP SDK 调用、证据引用、检索小评测 |
 | M3 | LangGraph 编排、长短期记忆与压缩 | 多轮、跨会话、重启与隔离通过 |
 | M4 | 两个独立供应商 Agent、私有存储与 A2A | 发现、报价、修订、幂等与超时降级通过 |
 | M5 | Deep Agents、Research、Skills 与 Harness | Golden Demo 经真实协议走完询价、评估和确认 |
 | M6 | Data Hub、Eval Hub | 50 条人工核对用例、真实实验与一个失败闭环 |
-| M7 | 采购前端、文档、CI 与开源准备 | 干净环境启动、完整演示与可复现报告 |
+| M7 | 报价对比及确认、评测后台、SSE、文档、CI 与开源准备 | 干净环境启动、完整演示与可复现报告 |

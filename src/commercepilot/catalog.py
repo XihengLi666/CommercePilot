@@ -34,12 +34,19 @@ class KnowledgeDocument(BaseModel):
 class PublicFixtures:
     products: list[Product]
     documents: list[KnowledgeDocument]
+    reference_prices: dict[str, int]
 
 
 def load_fixtures(directory: Path) -> PublicFixtures:
     products = TypeAdapter(list[Product]).validate_json((directory / "catalog.json").read_bytes())
     if not products or len({product.sku for product in products}) != len(products):
         raise ValueError("Expected a nonempty catalog with unique SKUs")
+
+    prices = TypeAdapter(dict[str, Annotated[int, Field(gt=0, strict=True)]]).validate_json(
+        (directory / "reference_prices.json").read_bytes()
+    )
+    if set(prices) != {product.sku for product in products}:
+        raise ValueError("Expected exactly one reference price per fixture SKU")
 
     documents = []
     for path in sorted((directory / "knowledge").glob("*.md")):
@@ -60,4 +67,4 @@ def load_fixtures(directory: Path) -> PublicFixtures:
         )
     if not documents:
         raise ValueError("Expected at least one knowledge fixture")
-    return PublicFixtures(sorted(products, key=lambda product: product.sku), documents)
+    return PublicFixtures(sorted(products, key=lambda product: product.sku), documents, prices)

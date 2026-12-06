@@ -1,17 +1,24 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import version
+from pathlib import Path
 from typing import Annotated, Literal
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from langgraph.errors import GraphRecursionError
+from openai import APIError
+from pydantic import BaseModel, StringConstraints
 
 from commercepilot.catalog import Product, load_fixtures
 from commercepilot.config import Settings
 from commercepilot.postgres import PostgresCatalog
+from commercepilot.procurement_agent import AgentAnswer, Mode, ProcurementAgent
+
+WEB_DIR = Path(__file__).with_name("web")
 
 
 class Health(BaseModel):
@@ -21,6 +28,10 @@ class Health(BaseModel):
     knowledge_documents: int
 
 
+class AgentQuestion(BaseModel):
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     db = PostgresCatalog(settings.database_host) if settings.database_host else None
@@ -28,6 +39,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         fixtures = await run_in_threadpool(load_fixtures, settings.public_fixtures)
+        app.state.procurement_agent = await run_in_threadpool(ProcurementAgent, settings)
         if db:
             await run_in_threadpool(db.seed, fixtures)
             await run_in_threadpool(db.counts)
@@ -37,14 +49,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="CommercePilot",
-        description="B2B 采购助手 · M0 启动与合成目录",
+        description="B2B 采购助手 · 单 Agent 目录查询",
         version=version("commercepilot"),
         lifespan=lifespan,
     )
+    app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
 
     @app.get("/", include_in_schema=False)
-    def index() -> RedirectResponse:
-        return RedirectResponse("/docs")
+    def index() -> FileResponse:
+        return FileResponse(WEB_DIR / "index.html", media_type="text/html")
+
+    @app.get("/agent/status", tags=["采购助手"])
+    def agent_status() -> dict[str, Mode]:
+        return {"mode": app.state.procurement_agent.mode}
+
+    @app.post("/agent/ask", tags=["采购助手"])
+    def ask_agent(question: AgentQuestion) -> AgentAnswer:
+        fixtures = app.state.fixtures
+        try:
+            products = db.products() if db else fixtures.products
+            return app.state.procurement_agent.ask(
+                question.message, products, fixtures.reference_prices
+            )
+        except psycopg.Error as exc:
+            raise HTTPException(503, "商品目录暂时不可用，请稍后再试。") from exc
+        except (APIError, GraphRecursionError) as exc:
+            raise HTTPException(502, "模型暂时无法完成查询，请稍后再试。") from exc
 
     @app.get("/health", tags=["启动检查"])
     def health() -> Health:

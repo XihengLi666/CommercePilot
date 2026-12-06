@@ -24,7 +24,7 @@ def test_offline_health_and_catalog(client):
         "products": 30,
         "knowledge_documents": 12,
     }
-    assert client.get("/", follow_redirects=False).headers["location"] == "/docs"
+    assert "采购工作台" in client.get("/").text
     assert client.get("/openapi.json").status_code == 200
 
     products = client.get("/catalog/products", params={"limit": 3}).json()

@@ -57,7 +57,7 @@ class PostgresCatalog:
                 raise RuntimeError("PostgreSQL extension vector is missing")
             return row["products"], row["documents"]
 
-    def products(self, limit: int) -> list[Product]:
+    def products(self, limit: int | None = None) -> list[Product]:
         with self.connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM catalog_product ORDER BY sku LIMIT %s", (limit,)

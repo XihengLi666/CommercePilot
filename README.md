@@ -1,6 +1,6 @@
 # CommercePilot
 
-CommercePilot 是一个模拟企业 IT 设备选型、询价与采购建议的多智能体项目。当前工作区已落地 M0 启动与数据基础。
+CommercePilot 是一个模拟企业 IT 设备选型、询价与采购建议的项目。当前版本提供单采购 Agent 和采购工作台，支持自然语言查询模拟商品目录。
 
 ## 快速启动
 
@@ -8,7 +8,9 @@ CommercePilot 是一个模拟企业 IT 设备选型、询价与采购建议的�
 docker compose up -d --build --wait
 ```
 
-打开 [本地 API 文档](http://127.0.0.1:8765/docs) 或 [健康检查](http://127.0.0.1:8765/health)。健康检查应显示 `storage: postgres`、30 个合成 SKU 和 12 份中文模拟知识文档。Compose 默认仅监听本机，首次构建需要下载镜像和 Python 依赖。需要自定义端口或本地数据库口令时，从 `.env.example` 复制 `.env`。
+打开 [采购工作台](http://127.0.0.1:8765/)，点击左侧示例或输入自己的问题。可以试试“3000 元以内适合编程的笔记本”“AI-001 支持多少内存和显存？”或“支持 CUDA、显存至少 12 GB 的工作站”。
+
+默认使用本地规则模型，启动无需模型密钥。目录参考价为合成的单台价格，每条消息独立查询。Compose 默认仅监听本机，首次构建需要下载镜像和 Python 依赖。可通过 [健康检查](http://127.0.0.1:8765/health) 查看存储模式和数据量。
 
 使用本机 Python 3.12 和 uv 也可启动公开目录，健康检查会显示 `storage: fixtures`：
 
@@ -17,15 +19,21 @@ uv sync --locked
 uv run --locked uvicorn commercepilot.api:create_app --factory --host 127.0.0.1 --port 8765
 ```
 
+### 配置真实模型
+
+将 `.env.example` 复制为 `.env`，设置 `COMMERCEPILOT_MODEL` 和 `COMMERCEPILOT_MODEL_API_KEY`。使用其他 OpenAI 兼容服务时，另外设置供应商提供的 `COMMERCEPILOT_MODEL_BASE_URL`。选择支持工具调用的聊天模型，随后运行 `docker compose up -d --wait`。本机进程通过同名环境变量读取配置。页面会显示“模型已配置”，该模式会将查询文本发给配置的模型服务。
+
 ## 可调用接口
 
 | 路径 | 用途 |
 | --- | --- |
 | `GET /health` | 查看运行模式与目录数据量 |
+| `GET /agent/status` | 查看当前模型模式 |
+| `POST /agent/ask` | 提交 `{"message":"AI-001 显存是多少？"}`，返回回答和商品规格 |
 | `GET /catalog/products?limit=5` | 浏览模拟商品规格 |
 | `GET /catalog/products/AI-001` | 查看指定 SKU 的规格 |
 
-商品、政策和供应商快照均为合成数据。Golden Demo 的需求与供应商输入位于 `fixtures/`，由后续询价阶段接入。
+商品、价格、政策和供应商快照均为合成数据。单 Agent 已接入目录工具，供应商询价、报价校验、多轮记忆和 Golden Demo 仍在后续阶段。
 
 ## 开发与停止
 
