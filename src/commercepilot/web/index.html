@@ -16,6 +16,11 @@
         <span>CommercePilot<span class="brand-caption">采购工作台</span></span>
       </a>
       <button id="reset" class="new-button" type="button"><span aria-hidden="true">＋</span> 新查询</button>
+      <section class="rail-section history-section" aria-labelledby="history-title">
+        <h2 id="history-title">查询记录</h2>
+        <p id="history-notice" class="history-notice" role="status">正在读取记录…</p>
+        <ul id="history-list" class="history-list"></ul>
+      </section>
       <div class="rail-section">
         <h2>查询示例</h2>
         <button class="example" data-question="3000 元以内适合编程的笔记本" type="button">
@@ -59,7 +64,7 @@
                 placeholder="例如：3000 元以内适合编程的笔记本"></textarea>
               <button id="send" class="send" type="submit">发送 <span aria-hidden="true">↑</span></button>
             </form>
-            <p class="compose-note">每条消息独立查询 <span>·</span> Enter 发送，Shift + Enter 换行</p>
+            <p class="compose-note">对话自动保存，每条消息独立查询 <span>·</span> Enter 发送</p>
           </div>
         </section>
 

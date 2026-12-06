@@ -12,8 +12,9 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
 @pytest.fixture
-def client():
-    with TestClient(create_app(Settings(public_fixtures=FIXTURES / "public"))) as client:
+def client(tmp_path):
+    settings = Settings(public_fixtures=FIXTURES / "public", history_path=tmp_path / "test.sqlite3")
+    with TestClient(create_app(settings)) as client:
         yield client
 
 

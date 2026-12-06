@@ -10,8 +10,11 @@ PUBLIC = Path(__file__).resolve().parents[1] / "fixtures/public"
 
 
 @pytest.fixture(scope="module")
-def client():
-    with TestClient(create_app(Settings(public_fixtures=PUBLIC))) as test_client:
+def client(tmp_path_factory):
+    history_path = tmp_path_factory.mktemp("agent") / "test.sqlite3"
+    with TestClient(
+        create_app(Settings(public_fixtures=PUBLIC, history_path=history_path))
+    ) as test_client:
         yield test_client
 
 

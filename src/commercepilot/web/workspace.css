@@ -27,6 +27,15 @@ a { color: inherit; }
 .new-button:hover, .example:hover { background: #344e40; }
 .rail-section { margin-top: 34px; }
 .rail-section h2 { margin: 0 0 11px; color: #a9bdb1; font-size: 11px; letter-spacing: .14em; }
+.history-section + .rail-section { margin-top: 24px; }
+.history-notice { margin: 0; color: #b5c9bd; font-size: 12px; line-height: 1.7; }
+.history-list { display: grid; gap: 3px; list-style: none; max-height: min(28vh, 260px); overflow: auto; margin: 0; padding: 2px 2px 2px 0; }
+.history-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 8px; }
+.history-row:hover, .history-row[data-active="true"] { background: #2c4739; }
+.history-open, .history-delete { border: 0; background: transparent; color: #eef6eb; min-height: 35px; }
+.history-open { padding: 7px 8px; border-radius: 8px; text-align: left; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-delete { color: #c3d1c5; font-size: 19px; width: 34px; border-radius: 8px; line-height: 1; }
+.history-delete:hover { color: #ffccc1; background: #493732; }
 .example { text-align: left; display: block; width: 100%; border: 0; border-radius: 8px; padding: 10px 8px; background: transparent; color: #eef6eb; font-size: 13px; }
 .example small { display: block; padding-top: 4px; color: #b5c9bd; font-size: 11px; }
 .rail-footer { margin-top: auto; padding-top: 32px; color: #b5c9bd; font-size: 11px; }
@@ -97,6 +106,10 @@ textarea::placeholder { color: #697970; }
   .new-button { margin: 0; }
   .rail-section { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 5px; margin: 0; }
   .rail-section h2, .example small, .rail-footer { display: none; }
+  .history-section { display: block; }
+  .history-section h2 { display: block; margin-bottom: 3px; }
+  .history-section + .rail-section { margin-top: 0; }
+  .history-list { max-height: 130px; }
   .example { width: auto; display: inline-block; background: #263e33; padding: 6px 9px; }
   .main { padding: 20px 16px 28px; }
   .top { margin-bottom: 15px; }

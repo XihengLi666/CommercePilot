@@ -11,10 +11,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from langgraph.errors import GraphRecursionError
 from openai import APIError
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel
 
 from commercepilot.catalog import Product, load_fixtures
 from commercepilot.config import Settings
+from commercepilot.history import ConversationStore
+from commercepilot.history_api import AgentQuestion, create_history_router
 from commercepilot.postgres import PostgresCatalog
 from commercepilot.procurement_agent import AgentAnswer, Mode, ProcurementAgent
 
@@ -28,13 +30,12 @@ class Health(BaseModel):
     knowledge_documents: int
 
 
-class AgentQuestion(BaseModel):
-    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-
-
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     db = PostgresCatalog(settings.database_host) if settings.database_host else None
+    history = (
+        ConversationStore(db.connect) if db else ConversationStore.local(settings.history_path)
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -43,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if db:
             await run_in_threadpool(db.seed, fixtures)
             await run_in_threadpool(db.counts)
+        await run_in_threadpool(history.initialize)
         app.state.fixtures = fixtures
         app.state.by_sku = {product.sku: product for product in fixtures.products}
         yield
@@ -63,18 +65,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def agent_status() -> dict[str, Mode]:
         return {"mode": app.state.procurement_agent.mode}
 
-    @app.post("/agent/ask", tags=["采购助手"])
-    def ask_agent(question: AgentQuestion) -> AgentAnswer:
+    def query_agent(message: str) -> AgentAnswer:
         fixtures = app.state.fixtures
         try:
             products = db.products() if db else fixtures.products
-            return app.state.procurement_agent.ask(
-                question.message, products, fixtures.reference_prices
-            )
+            return app.state.procurement_agent.ask(message, products, fixtures.reference_prices)
         except psycopg.Error as exc:
             raise HTTPException(503, "商品目录暂时不可用，请稍后再试。") from exc
         except (APIError, GraphRecursionError) as exc:
             raise HTTPException(502, "模型暂时无法完成查询，请稍后再试。") from exc
+
+    @app.post("/agent/ask", tags=["采购助手"])
+    def ask_agent(question: AgentQuestion) -> AgentAnswer:
+        return query_agent(question.message)
+
+    app.include_router(create_history_router(history, query_agent))
 
     @app.get("/health", tags=["启动检查"])
     def health() -> Health:

@@ -8,9 +8,15 @@ const mode = document.querySelector("#mode");
 const examples = [...document.querySelectorAll(".example")];
 const reset = document.querySelector("#reset");
 const send = document.querySelector("#send");
+const historyList = document.querySelector("#history-list");
+const historyNotice = document.querySelector("#history-notice");
 const currency = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
 const initialHint = results.textContent.trim();
+const selectedKey = "commercepilot.selectedConversation";
 let busy = false;
+let currentId = null;
+let conversations = [];
+let retry = null;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -25,14 +31,15 @@ function setMode(value) {
   mode.replaceChildren(element("span"), document.createTextNode(labels[value] || "连接中"));
 }
 
-function addMessage(kind, text, showResults = false) {
+function addMessage(kind, text, answer = null) {
   welcome.hidden = true;
   const item = element("div", "", `message ${kind}`);
   const speaker = kind === "user" ? "你" : "采购助手";
   item.append(element("span", speaker, "speaker"), element("p", text, "bubble"));
-  if (showResults) {
+  if (answer?.products.length) {
     const link = element("a", "查看本次商品结果 ↓", "message-link");
     link.href = "#results-title";
+    link.addEventListener("click", () => renderResults(answer));
     item.append(link);
   }
   messages.append(item);
@@ -71,50 +78,154 @@ function renderProduct(match) {
   return card;
 }
 
+function renderResults(answer) {
+  if (answer.products.length) {
+    results.replaceChildren(...answer.products.map(renderProduct));
+    results.scrollTop = 0;
+    count.textContent = String(answer.products.length);
+  } else {
+    showEmpty(answer.tool ? "没有匹配的商品。" : "补充查询条件后，这里会显示商品结果。");
+  }
+}
+
+function renderAnswer(answer) {
+  const missing = answer.missing_skus.length
+    ? `\n未匹配型号：${answer.missing_skus.join("、")}。` : "";
+  addMessage("assistant", answer.answer + missing, answer);
+  renderResults(answer);
+}
+
+async function requestJson(url, options = {}) {
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(18000) });
+  if (response.status === 204) return null;
+  const body = await response.json();
+  if (response.ok) return body;
+  const error = new Error(typeof body.detail === "string" ? body.detail : "提交失败，请检查后重试。");
+  error.status = response.status;
+  throw error;
+}
+
+function errorMessage(error) {
+  if (error instanceof TypeError) return "无法连接服务，请稍后重试。";
+  if (error.name === "TimeoutError") return "请求超时，请稍后重试。";
+  return error.message;
+}
+
+function rememberSelection(id) {
+  currentId = id;
+  if (id) sessionStorage.setItem(selectedKey, id);
+  else sessionStorage.removeItem(selectedKey);
+}
+
+function setBusy(value) {
+  busy = value;
+  for (const control of [send, reset, ...examples, ...historyList.querySelectorAll("button")]) {
+    control.disabled = value;
+  }
+}
+
+function renderHistory(error = "") {
+  historyNotice.textContent = error || (conversations.length ? "" : "还没有保存的查询。");
+  historyList.replaceChildren(...conversations.map(conversation => {
+    const row = element("li", "", "history-row");
+    row.dataset.active = String(conversation.id === currentId);
+    const open = element("button", conversation.title, "history-open");
+    open.type = "button";
+    open.title = conversation.title;
+    open.disabled = busy;
+    if (conversation.id === currentId) open.setAttribute("aria-current", "true");
+    open.addEventListener("click", () => openHistory(conversation.id));
+    const remove = element("button", "×", "history-delete");
+    remove.type = "button";
+    remove.disabled = busy;
+    remove.title = "删除查询";
+    remove.setAttribute("aria-label", `删除查询：${conversation.title}`);
+    remove.addEventListener("click", () => deleteHistory(conversation));
+    row.append(open, remove);
+    return row;
+  }));
+}
+
+function showConversation(conversation = null) {
+  rememberSelection(conversation?.id ?? null);
+  retry = null;
+  messages.replaceChildren(welcome);
+  welcome.hidden = false;
+  input.value = "";
+  showEmpty(initialHint);
+  for (const turn of conversation?.turns ?? []) {
+    addMessage("user", turn.question);
+    renderAnswer(turn.answer);
+  }
+  renderHistory();
+}
+
+async function openHistory(id) {
+  if (busy || id === currentId) return;
+  setBusy(true);
+  try {
+    showConversation(await requestJson(`/conversations/${id}`));
+  } catch (error) {
+    if (error.status === 404) conversations = conversations.filter(item => item.id !== id);
+    renderHistory(errorMessage(error));
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function deleteHistory(conversation) {
+  if (busy || !window.confirm(`删除「${conversation.title}」及其中的查询记录？`)) return;
+  setBusy(true);
+  try {
+    await requestJson(`/conversations/${conversation.id}`, { method: "DELETE" })
+      .catch(error => { if (error.status !== 404) throw error; });
+    conversations = conversations.filter(item => item.id !== conversation.id);
+    if (currentId === conversation.id) showConversation();
+    else renderHistory();
+  } catch (error) {
+    renderHistory(errorMessage(error));
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function ask(value) {
   const message = value.trim();
   if (!message || busy) return;
-  busy = true;
-  for (const control of [send, reset, ...examples]) control.disabled = true;
-  for (const link of messages.querySelectorAll(".message-link")) link.remove();
+  setBusy(true);
+  if (retry?.message !== message || retry.conversation_id !== currentId) {
+    retry = { message, conversation_id: currentId, request_id: crypto.randomUUID() };
+  }
   input.value = "";
-  addMessage("user", message);
+  const prompt = addMessage("user", message);
   const pending = addMessage("assistant", "正在查询商品目录…");
   showEmpty("正在查询…");
   results.setAttribute("aria-busy", "true");
   try {
-    const response = await fetch("/agent/ask", {
+    const saved = await requestJson("/conversations/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
-      signal: AbortSignal.timeout(18000),
+      body: JSON.stringify(retry),
     });
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(typeof data.detail === "string" ? data.detail : "提交失败，请检查问题后重试。");
-    }
-    setMode(data.mode);
+    retry = null;
+    setMode(saved.turn.answer.mode);
+    rememberSelection(saved.conversation.id);
+    conversations = [saved.conversation, ...conversations.filter(item => item.id !== currentId)];
+    renderHistory();
     pending.remove();
-    const missing = data.missing_skus.length
-      ? `\n未匹配型号：${data.missing_skus.join("、")}。` : "";
-    addMessage("assistant", data.answer + missing, data.products.length > 0);
-    if (data.products.length) {
-      results.replaceChildren(...data.products.map(renderProduct));
-      results.scrollTop = 0;
-      count.textContent = String(data.products.length);
-    } else {
-      showEmpty(data.tool ? "没有匹配的商品。" : "补充查询条件后，这里会显示商品结果。");
-    }
+    renderAnswer(saved.turn.answer);
   } catch (error) {
+    if (error.status === 404) {
+      conversations = conversations.filter(item => item.id !== currentId);
+      showConversation();
+    }
+    prompt.remove();
     pending.remove();
-    const text = error instanceof TypeError ? "无法连接服务，请稍后重试。"
-      : error.name === "TimeoutError" ? "查询超时，请稍后重试。" : error.message;
-    addMessage("error", text);
+    addMessage("error", errorMessage(error));
     showEmpty("查询失败。");
     if (!input.value) input.value = message;
   } finally {
-    busy = false;
-    for (const control of [send, reset, ...examples]) control.disabled = false;
+    setBusy(false);
     results.removeAttribute("aria-busy");
   }
 }
@@ -136,17 +247,26 @@ for (const example of examples) {
 }
 
 reset.addEventListener("click", () => {
-  messages.replaceChildren(welcome);
-  welcome.hidden = false;
-  input.value = "";
-  showEmpty(initialHint);
+  showConversation();
   input.focus();
 });
 
-try {
-  const response = await fetch("/agent/status", { signal: AbortSignal.timeout(5000) });
-  if (!response.ok) throw new Error();
-  setMode((await response.json()).mode);
-} catch {
-  if (!mode.dataset.state) setMode("error");
-}
+setBusy(true);
+await Promise.all([
+  requestJson("/agent/status").then(data => setMode(data.mode)).catch(() => setMode("error")),
+  (async () => {
+    try {
+      conversations = await requestJson("/conversations");
+      const selected = sessionStorage.getItem(selectedKey);
+      if (conversations.some(item => item.id === selected)) {
+        showConversation(await requestJson(`/conversations/${selected}`));
+      } else {
+        rememberSelection(null);
+        renderHistory();
+      }
+    } catch (error) {
+      renderHistory(errorMessage(error));
+    }
+  })(),
+]);
+setBusy(false);

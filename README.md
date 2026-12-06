@@ -12,6 +12,8 @@ docker compose up -d --build --wait
 
 默认使用本地规则模型，启动无需模型密钥。目录参考价为合成的单台价格，每条消息独立查询。Compose 默认仅监听本机，首次构建需要下载镜像和 Python 依赖。可通过 [健康检查](http://127.0.0.1:8765/health) 查看存储模式和数据量。
 
+工作台会保存每条查询、回答和当时的商品结果。点「新查询」可另开对话，点左侧「查询记录」可回看，使用记录旁的删除按钮可删除整段。历史通过浏览器 Cookie 归属到当前浏览器。清除该站点的 Cookie 或更换浏览器后，旧记录不会显示。
+
 使用本机 Python 3.12 和 uv 也可启动公开目录，健康检查会显示 `storage: fixtures`：
 
 ```bash
@@ -30,10 +32,24 @@ uv run --locked uvicorn commercepilot.api:create_app --factory --host 127.0.0.1 
 | `GET /health` | 查看运行模式与目录数据量 |
 | `GET /agent/status` | 查看当前模型模式 |
 | `POST /agent/ask` | 提交 `{"message":"AI-001 显存是多少？"}`，返回回答和商品规格 |
+| `POST /conversations/ask` | 发送问题并保存；可附 `conversation_id` 继续当前对话 |
+| `GET /conversations` | 查看当前浏览器的查询记录 |
+| `GET` / `DELETE /conversations/{id}` | 打开或删除一段对话 |
 | `GET /catalog/products?limit=5` | 浏览模拟商品规格 |
 | `GET /catalog/products/AI-001` | 查看指定 SKU 的规格 |
 
 商品、价格、政策和供应商快照均为合成数据。单 Agent 已接入目录工具，供应商询价、报价校验、多轮记忆和 Golden Demo 仍在后续阶段。
+
+## 商品和对话表
+
+Compose 使用数据库 `commercepilot`，商品表为 `public.catalog_product`。表结构在 [001_catalog.sql](migrations/001_catalog.sql)，启动时从 [catalog.json](fixtures/public/catalog.json) 导入商品。页面使用的模拟参考价来自 [reference_prices.json](fixtures/public/reference_prices.json)。
+
+```bash
+docker compose exec -T postgres psql -U postgres -d commercepilot \
+  -c 'SELECT sku, name, ram_gb, vram_gb FROM public.catalog_product ORDER BY sku LIMIT 10;'
+```
+
+对话和查询结果分别存入 `query_conversation` 与 `query_turn`。Compose 启动时为已有数据库卷应用历史表迁移。本机文件模式使用 `.commercepilot/history.sqlite3` 保存对话，可用 `COMMERCEPILOT_HISTORY_PATH` 指定其他位置。
 
 ## 开发与停止
 

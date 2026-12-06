@@ -16,6 +16,19 @@ services:
       timeout: 3s
       retries: 20
 
+  migrate:
+    image: pgvector/pgvector:0.8.2-pg17
+    entrypoint: ["psql"]
+    command: ["-h", "postgres", "-U", "postgres", "-d", "commercepilot", "-f", "/migrations/002_query_history.sql"]
+    environment:
+      PGPASSWORD: ${COMMERCEPILOT_POSTGRES_PASSWORD:-commercepilot-demo}
+    volumes:
+      - ./migrations/002_query_history.sql:/migrations/002_query_history.sql:ro
+      - ./src/commercepilot/query_history.sql:/migrations/query_history.sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   app:
     build: .
     environment:
@@ -27,8 +40,8 @@ services:
     ports:
       - "127.0.0.1:${COMMERCEPILOT_PORT:-8765}:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
       interval: 5s
