@@ -3,7 +3,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from commercepilot.retail.database import connect, read_snapshot
 from commercepilot.retail.fixtures import SNAPSHOT_ID
@@ -16,6 +16,8 @@ Sku = Annotated[
 
 
 class AnalysisScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     category: Category | None = None
     sku: Sku | None = None
     days: int = Field(default=30, ge=1, le=90)
@@ -44,21 +46,24 @@ WITH sales AS (
     GROUP BY sku
 ), latest_quotes AS (
     SELECT DISTINCT ON (matched_sku, competitor_id)
-           matched_sku, spec_match, price_cents
+           matched_sku, spec_match, price_cents, observed_at, source_id
     FROM business.competitor_prices
     WHERE snapshot_id = %(snapshot_id)s AND currency = 'CNY'
       AND observed_at BETWEEN %(oldest_quote)s AND %(as_of)s
     ORDER BY matched_sku, competitor_id, observed_at DESC
 ), market AS (
-    SELECT matched_sku, min(price_cents) AS lowest_price_cents, count(*) AS comparable_quotes
-    FROM latest_quotes WHERE spec_match GROUP BY matched_sku
+    SELECT DISTINCT ON (matched_sku) matched_sku, price_cents AS lowest_price_cents,
+           observed_at AS quote_observed_at, source_id AS quote_source_id,
+           count(*) OVER (PARTITION BY matched_sku) AS comparable_quotes
+    FROM latest_quotes WHERE spec_match
+    ORDER BY matched_sku, price_cents, observed_at DESC, source_id
 )
 SELECT p.sku, p.title, p.category, p.list_price_cents, p.unit_cost_cents,
        COALESCE(s.units, 0) AS units, COALESCE(s.previous_units, 0) AS previous_units,
        COALESCE(s.revenue_cents, 0) AS revenue_cents,
        COALESCE(s.gross_profit_cents, 0) AS gross_profit_cents,
        inv.available_qty, inv.safety_qty, inv.snapshot_at AS inventory_date,
-       tr.sessions, tr.order_sessions, m.lowest_price_cents,
+       tr.sessions, tr.order_sessions, m.lowest_price_cents, m.quote_observed_at, m.quote_source_id,
        COALESCE(m.comparable_quotes, 0) AS comparable_quotes
 FROM business.products p
 LEFT JOIN sales s USING (sku)
@@ -113,6 +118,17 @@ def _sale_bounds(as_of: date, days: int) -> dict:
     }
 
 
+def sku_metrics_params(scope: AnalysisScope, snapshot_id: str, as_of: date) -> dict:
+    return {
+        **_sale_bounds(as_of, scope.days),
+        "snapshot_id": snapshot_id,
+        "as_of": as_of,
+        "category": scope.category,
+        "sku": scope.sku,
+        "oldest_quote": as_of - timedelta(days=scope.competitor_max_age),
+    }
+
+
 def sku_indicators(row: dict, scope: AnalysisScope) -> dict:
     units, previous, available = row["units"], row["previous_units"], row["available_qty"]
     candidate = None
@@ -158,15 +174,7 @@ def operating_metrics(dsn: str, scope: AnalysisScope, snapshot_id: str = SNAPSHO
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         snapshot = read_snapshot(conn, snapshot_id)
         as_of = snapshot["as_of"]
-        window = _sale_bounds(as_of, scope.days)
-        params = {
-            **window,
-            "snapshot_id": snapshot_id,
-            "as_of": as_of,
-            "category": scope.category,
-            "sku": scope.sku,
-            "oldest_quote": as_of - timedelta(days=scope.competitor_max_age),
-        }
+        params = sku_metrics_params(scope, snapshot_id, as_of)
         rows = [sku_indicators(row, scope) for row in conn.execute(SKU_METRICS_SQL, params)]
         if scope.sku and not rows:
             raise LookupError("快照内找不到匹配的 SKU。")
@@ -174,7 +182,7 @@ def operating_metrics(dsn: str, scope: AnalysisScope, snapshot_id: str = SNAPSHO
         policy = active_policy(conn, snapshot_id, as_of, as_of + timedelta(days=1))
     series = [
         daily.get(day, {"day": day, "units": 0, "revenue_cents": 0})
-        for day in (window["start"] + timedelta(days=offset) for offset in range(scope.days))
+        for day in (params["start"] + timedelta(days=offset) for offset in range(scope.days))
     ]
     totals = {
         name: sum(row[name] for row in rows)
@@ -208,5 +216,5 @@ def operating_metrics(dsn: str, scope: AnalysisScope, snapshot_id: str = SNAPSHO
         "skus": rows,
         "series": series,
         "policy": policy,
-        "window": {key: window[key] for key in ("start", "end", "previous_start")},
+        "window": {key: params[key] for key in ("start", "end", "previous_start")},
     }

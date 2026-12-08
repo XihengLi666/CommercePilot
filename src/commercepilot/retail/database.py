@@ -22,7 +22,7 @@ from commercepilot.retail.fixtures import (
 
 APP_DSN = "dbname=commercepilot_retail user=commercepilot_retail_app"
 ADMIN_DSN = "dbname=commercepilot_retail"
-MIGRATION = Path("migrations/retail/001_bootstrap.sql")
+MIGRATION_ROOT = Path("migrations/retail")
 logger = logging.getLogger(__name__)
 
 
@@ -45,7 +45,11 @@ def migrate(dsn: str) -> dict:
         ).fetchone()
         if existing["legacy"]:
             raise ValueError("旧采购数据库已被隔离，请为新版选择独立数据库。")
-        conn.execute(MIGRATION.read_text(encoding="utf-8"))
+        migrations = sorted(MIGRATION_ROOT.glob("[0-9]*.sql"))
+        if not migrations:
+            raise FileNotFoundError(f"找不到零售数据库迁移：{MIGRATION_ROOT}")
+        for migration in migrations:
+            conn.execute(migration.read_text(encoding="utf-8"))
         return database_health(conn)
 
 

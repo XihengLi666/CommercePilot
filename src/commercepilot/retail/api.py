@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -11,6 +12,7 @@ from openai import APIError
 
 from commercepilot.retail import database, operations
 from commercepilot.retail.agent import OperationsAgent, Question
+from commercepilot.retail.mcp_client import open_mcp
 from commercepilot.retail.metrics import AnalysisScope
 from commercepilot.retail.promotions import PromotionRequest
 
@@ -33,9 +35,17 @@ def _reply(action: Callable[[], dict]) -> dict:
 def create_app(dsn: str | None = None) -> FastAPI:
     dsn = dsn or database.app_dsn()
     agent = OperationsAgent(dsn)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        async with open_mcp(dsn) as client:
+            app.state.mcp = client
+            yield
+
     app = FastAPI(
         title="CommercePilot · 电商大促智能决策平台",
-        description="V4.1 · 模拟经营指标、运营问答与单品直降试算",
+        description="V4.1 · 模拟经营问答、大促规划和活动复盘",
+        lifespan=lifespan,
     )
     app.mount("/assets", StaticFiles(directory=WEB_ROOT), name="assets")
 
@@ -64,7 +74,10 @@ def create_app(dsn: str | None = None) -> FastAPI:
         return {"mode": agent.mode}
 
     @app.post("/operations/ask")
-    def ask(question: Question):
-        return _reply(lambda: agent.ask(question.message))
+    async def ask(question: Question):
+        try:
+            return await agent.aask(question.message, getattr(app.state, "mcp", None))
+        except (APIError, GraphRecursionError) as exc:
+            raise HTTPException(502, "模型没有完成本次任务。") from exc
 
     return app

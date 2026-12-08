@@ -1,6 +1,6 @@
 # CommercePilot · 电商大促智能决策平台
 
-CommercePilot 模拟一家自营数码电商的经营分析与促销决策。当前工作台包含经营总览、运营问答和常规单品直降试算。所有企业和商品数据来自固定种子。
+CommercePilot 模拟一家自营数码电商的经营分析与促销决策。工作台支持经营查询、常规直降、大促策略比较和模拟活动复盘。所有企业和商品数据来自固定种子。
 
 ## macOS 原生启动
 
@@ -11,6 +11,7 @@ sh scripts/retail-db.sh start
 export PGHOST="/tmp/commercepilot-retail-$(id -u)" PGPORT=55433
 uv run --locked python -m commercepilot migrate
 uv run --locked python -m commercepilot seed
+uv run --locked python -m commercepilot knowledge-ingest
 uv run --locked python -m commercepilot health
 uv run --locked uvicorn commercepilot.retail.api:create_app --factory --host 127.0.0.1 --port 8766
 ```
@@ -31,7 +32,36 @@ uv run --locked python -m commercepilot promotion --category keyboard \
 
 默认用本地演示模型。配置 `COMMERCEPILOT_MODEL`、`COMMERCEPILOT_MODEL_API_KEY`，以及兼容端点所需的 `COMMERCEPILOT_MODEL_BASE_URL`，即可启用云端工具调用。真实模型负责选择受限工具，SQL 和直降校验负责数值。启用时查询文本会发送至配置的模型服务。
 
-直降草稿按全额兑换占用补贴预算，校验单品政策毛利、活动期限和安全库存。草稿仅用于观察结果。组合毛利、缺货情景、三策略和大促优化属于后续阶段。
+常规直降草稿按全额兑换占用补贴预算，校验单品政策毛利、活动期限和安全库存。大促的组合毛利、缺货情景和策略优化通过下面的 `campaign` 命令运行。
+
+问答支持明确的直降档位、开始日、活动天数和单品毛利下限。例如「键盘直降 10%，预算 2 万元，活动最多 3 天」按 3 天试算。未指定的开始日、天数和折扣会随结果标出默认值。需要排除 SKU 时使用直降表单或 CLI 的 `--exclude`。如果问答无法解析显式条件，会先要求澄清。结构化 API 遇到未知字段会返回 `422`。
+
+## M2 大促 Golden Demo
+
+启动并导入原生数据库后运行。配置为 60 个 SKU、50 万元补贴、7 天活动、组合毛利率至少 15%。
+
+```bash
+uv run --locked python -m commercepilot campaign \
+  --start 2026-11-05 --campaign-days 7 --budget-cents 50000000 \
+  --min-portfolio-margin-bps 1500 > /tmp/commercepilot-golden.json
+```
+
+JSON 包含无促销基线、增长／均衡／利润三种策略，以及每种策略的悲观／基准／乐观情景、逐日销量和库存、预算余量、缺货和证据。命令无需模型凭据。可重复指定 `--category` 和 `--exclude`。用 `--profile profit --weights-bps 2000 6500 1500` 可以指定利润策略及销售额、毛利、清理率三项权重。实测结果和手算实验见 [M2 学习笔记](docs/learning/04-campaign-decision.md)。
+
+## M3 单 Agent、MCP 与 RAG
+
+```bash
+uv run --locked python -m commercepilot mcp-smoke
+uv run --locked python -m commercepilot ask '最近30天键盘销量、库存和促销政策'
+uv run --locked python -m commercepilot ask '双十一跨品类大促，预算50万元，整体毛利至少15%'
+uv run --locked python -m commercepilot ask '对比双十一增长均衡利润三种策略，预算50万元，组合毛利至少15%'
+uv run --locked python -m commercepilot ask '复盘双十一大促，预算50万元，整体毛利至少15%'
+uv run --locked python -m commercepilot rag-eval
+```
+
+`mcp-smoke` 会启动 stdio 子进程，验证经营查询工具、版本化政策资源和活动研究 Prompt。大促问答会返回历史活动、政策证据和三种策略。复盘用同一冻结输入及固定种子的隔离需求重放，比较计划指标与模拟执行结果。提案和复盘输入当前由命令显式提供，跨会话修订安排在 M4。
+
+默认通过本地固定中文 n-gram 向量运行 dense／hybrid 检索。要使用兼容云端 Embedding API，配置 `.env.example` 中的 `COMMERCEPILOT_EMBEDDING_*` 环境变量并重跑 `knowledge-ingest`，然后以同一配置启动 API 或运行 CLI。云模式会发送模拟知识内容和检索查询。评测输出 Recall@5、MRR、引用校验、无答案及延迟。[M3 学习笔记](docs/learning/05-mcp-rag-baseline.md)
 
 ## 验证与停止
 

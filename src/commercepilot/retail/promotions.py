@@ -1,15 +1,18 @@
 from datetime import date, timedelta
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from commercepilot.retail.database import connect
 from commercepilot.retail.metrics import AnalysisScope, Sku, active_policy, operating_metrics
+from commercepilot.retail.pricing import calculate_price as calculate_price
 
 DiscountBps = Literal[500, 1000, 1500, 2000]
 
 
 class PromotionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     scope: AnalysisScope = Field(default_factory=AnalysisScope)
     budget_cents: int = Field(ge=1, le=100_000_000_000)
     campaign_start: date
@@ -17,11 +20,6 @@ class PromotionRequest(BaseModel):
     discount_bps: DiscountBps
     min_sku_margin_bps: int | None = Field(default=None, ge=0, le=10_000)
     excluded_skus: list[Sku] = Field(default_factory=list, max_length=60)
-
-
-def calculate_price(list_price_cents: int, discount_bps: DiscountBps) -> tuple[int, int]:
-    subsidy_per_unit = (list_price_cents * discount_bps + 5_000) // 10_000
-    return list_price_cents - subsidy_per_unit, subsidy_per_unit
 
 
 def allocate_discounts(rows: list[dict], policy: dict, request: PromotionRequest) -> list[dict]:

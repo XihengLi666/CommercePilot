@@ -1,5 +1,53 @@
 # CommercePilot 交付进度
 
+## V4.1 M3 · MCP、RAG 与单运营 Agent · 2026-12-09
+
+- 单 Agent 已覆盖 S1 经营问答、S2 常规直降、S3 大促、S4 策略比较和 S6 复盘。真实 stdio MCP 提供 15 个工具、版本化政策 Resource 和活动研究 Prompt。工具调用记录查询 ID、状态和耗时。S3／S4 返回同快照活动历史、政策证据和三个通过独立校验的策略。
+- RAG 将 20 份固定文档索引至 pgvector 和中文预分词 FTS，支持 dense、RRF hybrid 及云端嵌入。集成测试验证领域／所有者／版本过滤、注入文本作为数据处理，以及显式政策条款冲突返回 `needs_review`。
+- S6 固定需求重放结果可复现。均衡计划基准销售额为 1,424,005.24 元，模拟执行为 1,504,267.84 元。真实 Qwen Plus 调用完成 S3／S4，并使用 `text-embedding-v3` 返回了五条营销证据。
+
+| 检索对照 | Dense Recall@5／MRR | Hybrid Recall@5／MRR | 引用有效率 | 无答案样例 |
+| --- | --- | --- | --- | --- |
+| 离线 n-gram | 1.00／1.00 | 1.00／1.00 | 两路 1.00 | 两路通过 |
+| 云端 `text-embedding-v3` | 1.00／0.95 | 1.00／0.95 | 两路 1.00 | 两路通过 |
+
+评测共 11 条，其中 10 条有证据目标。离线两路平均约 4 ms，云端两路一次实测约 258／279 ms。最初云模型阈值 0.35 误召回一个无答案问题，核对相似度后改为可配置的 0.45 并重跑。数据集为开发样本，当前对照未观察到 hybrid 的准确度优势。
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `uv run --no-project --python 3.12 --with 'mcp==1.30.0' python sdk_probe.py`、`uv add 'mcp==1.30.0'`、`uv sync --locked` | 均退出 0。最初用裸 `dict` 的实验未获得预期结构化输出，换成有值类型的字典后，真实工具、资源与 Prompt 均通过。 |
+| `uv run --locked python -m commercepilot migrate`、`seed`、`knowledge-ingest`、`mcp-smoke` | 均退出 0。使用 PostgreSQL 18.7 和 pgvector 0.8.7 的临时原生隔离实例验证。 |
+| `uv run --locked python -m commercepilot rag-eval` | 离线与云端两次均退出 0，结果见上表。 |
+| `uv run --locked python -m commercepilot ask '双十一跨品类大促，预算50万元，整体毛利至少15%'`、`ask '对比双十一增长均衡利润三种策略，预算50万元，组合毛利至少15%'`、`ask '复盘双十一大促，预算50万元，整体毛利至少15%'` | 退出 0。大促返回 `feasible`，复盘返回 `ok`。 |
+| `uv run --locked pytest -q`（配置隔离库测试 DSN）、`uv run --locked ruff check src tests`、`node --check src/commercepilot/retail/web/operations.js`、`git diff --check` | 均退出 0，31 项通过。 |
+
+M3 通过验收。政策冲突校验覆盖显式单品毛利底线和活动期限条款。M4 将实现持久状态、记忆和动态修订、提案版本失效及人工确认。[M3 ADR](adr/0006-mcp-rag-agent.md) · [M3 学习笔记](learning/05-mcp-rag-baseline.md)
+
+## V4.1 M2 · 确定性大促决策引擎
+
+- 新增 `campaign` CLI。在同一只读事务冻结经营销量、库存、竞品报价、结构化政策与需求参数，计算无促销基线及增长、均衡、利润三种策略的悲观、基准、乐观情景。每个结果含逐日销量、需求、补贴、缺货和期末库存。模型假设、权重、冻结参考尺度、证据和版本随结果返回。
+- 用全额兑换预算、单品政策、三情景组合毛利及乐观情景重点 SKU 缺货上限筛选方案。独立校验器重新计算并模拟最终提案。搜索区分有限候选域确认不可行与截断后未找到。运行在 `observability` 记录输入 hash 和各策略结果。
+- 四 SKU 手算得到两件商品合计最大补贴 11,000 元。模拟确认笔记本跟价且开放 65 件优惠会使乐观情景缺货率超过 5%。小样本独立穷举中三个策略的目标差均为零。完整 60 SKU 搜索有截断，以下结果均为已校验的可行方案。
+
+| 60 SKU，50 万元预算，7 天 | 最大补贴（元） | 预算余量（元） | 三情景最低组合毛利率 | 乐观情景重点 SKU 缺货比例 |
+| --- | ---: | ---: | ---: | ---: |
+| 增长 | 79,190.16 | 420,809.84 | 25.23% | 0% |
+| 均衡 | 71,182.16 | 428,817.84 | 25.58% | 0% |
+| 利润 | 65,965.76 | 434,034.24 | 25.63% | 0% |
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `UV_CACHE_DIR=/private/tmp/commercepilot-uv uv sync --locked --offline` | 退出 0，无依赖变更。 |
+| `initdb`、`pg_ctl ... start`、`createdb commercepilot_retail_m2_test` | 均退出 0，启动使用私有 Unix socket 和 55440 端口的临时原生实例。已有应用数据库首次连接退出 1，随后确认此前的实例已停止。 |
+| `uv run --locked python -m commercepilot migrate`、`seed`、`health`（临时库） | 均退出 0，PostgreSQL 18.7、pgvector 0.8.7，固定样本 hash 与 M0 一致。 |
+| `uv run --locked python -m commercepilot campaign --start 2026-11-05 --campaign-days 7 --budget-cents 50000000 --min-portfolio-margin-bps 1500`（两次） | 均退出 0，JSON 除 `run_id` 外相同。两次均记录执行事件，所有策略合规。 |
+| 同一 `campaign` 命令将预算改为 `35000000` 并添加 `--exclude KEY-D --requirements-version 2` | 退出 0，三个策略均通过，排除 `KEY-D`，计算 hash 随输入变化。 |
+| `uv run --locked pytest -q -s tests/test_decision.py` | 退出 0，7 项通过，输出独立穷举的目标差。 |
+| `uv run --locked pytest -q`（设置隔离库测试 DSN） | 退出 0，28 项通过，包含 M1 回归和 60 SKU 决策结果的独立数据库核对。 |
+| `uv run --locked ruff check src tests`、`git diff --check`、`sh -n scripts/retail-db.sh` | 均退出 0。 |
+
+M2 通过 CLI 验收。下一阶段 M3 将接入真实 MCP、RAG 与单 Agent 的大促和复盘路径。版本化建议的持久化、报告复用与旧建议确认阻断留到 M4。详见 [决策引擎 ADR](adr/0005-campaign-decision-engine.md) 和 [M2 学习笔记](learning/04-campaign-decision.md)。
+
 ## V4.1 M1 · 经营查询、直降试算和前端
 
 - 当前应用统一使用 V4.1 业务，替换网页、API、CLI 和示例。移除历史采购原型的运行代码与旧 Docker 定义，原数据库数据保留。
@@ -9,6 +57,25 @@
 - Qwen Plus 真实工具调用退出 0，查询键盘近 30 天经营指标，结果为 482 件；默认仍可用离线演示模型。
 - 本机 Chrome 自动化验收退出 0，覆盖总览、类目与窗口切换、运营问答、直降排除和毛利阻断，并确认 390 px 界面无水平溢出以及旧 API 返回 404。旧采购容器已停用，旧 PostgreSQL 历史仍可读。
 - 见 [设计记录](adr/0004-operating-metrics-and-discounts.md) 和 [学习笔记](learning/03-revenue-and-discount.md)。
+
+### M1 收尾验收 · 2026-12-08
+
+- 已修复评审发现的约束丢失。问答以 3 天处理「活动最多 3 天」，对不支持的档位、重复条件及部分无法解析的条件返回 `needs_input`。SKU 排除由直降表单和 CLI `--exclude` 处理，问答检测到排除要求后提示使用表单。
+- 直降 API 请求体和嵌套经营范围拒绝未知字段。传入 `min_portfolio_margin_bps` 或未知查询范围字段时返回 `422`。
+- 本次测试使用 Apple Silicon macOS 上的 PostgreSQL 18.7 和 pgvector 0.8.7，在临时私有 Unix socket 的独立实例中运行。Qwen Plus 与 Chrome 验收沿用本节上方的历史结果，本次使用离线演示模型和真实数据库复测 CLI 与 API。
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `UV_CACHE_DIR=/private/tmp/commercepilot-uv uv sync --locked --offline --reinstall` | 退出 0。重装锁定依赖，修复目录迁移后 `pytest`、`uvicorn` 的旧解释器路径。 |
+| `initdb -D "$test_dir/pgdata" --encoding=UTF8 --locale=C --auth-local=trust --auth-host=scram-sha-256`、`pg_ctl -D "$test_dir/pgdata" -l "$test_dir/postgres.log" -w -o "-h '' -k $test_dir -p 55439 -c shared_buffers=32MB -c max_connections=12" start`、`createdb -h "$test_dir" -p 55439 commercepilot_retail_m1_test` | 均退出 0。`test_dir` 表示本次临时目录。 |
+| `uv run --locked pytest -q`（设置隔离库的 `COMMERCEPILOT_RETAIL_TEST_*_DSN`） | 退出 0，20 项通过，包含约束回归和实际 FastAPI 入口验证。 |
+| `uv run --locked ruff check src tests`、`git diff --check`、`sh -n scripts/retail-db.sh` | 均退出 0。 |
+| `uv run --locked python -m commercepilot ask '最近30天键盘销量和库存'` | 退出 0，返回 482 件。 |
+| `uv run --locked python -m commercepilot ask '键盘直降 10%，预算 2 万元，活动最多 3 天'` | 退出 0，草稿为 3 天。 |
+| `uv run --locked python -m commercepilot ask '键盘直降 5.5%，预算 2 万元'` | 退出 0，状态为 `needs_input`，无草稿。 |
+| `uv run --locked python -m commercepilot promotion --category keyboard --budget-cents 2000000 --start 2026-11-05 --campaign-days 7 --discount 10 --exclude KEY-D` | 退出 0，最大补贴 648,396 分，候选为 `KEY-003`、`KEY-015`。 |
+
+M1 收尾完成。下一阶段为 M2 的逐日模拟、三策略和三情景、组合毛利及缺货校验。常规直降继续使用现有有限折扣档位和确定性预算校验。学习实验见 [M1 学习笔记](learning/03-revenue-and-discount.md)。
 
 ## V4.1 M0 · 经营数据底座
 
@@ -31,8 +98,6 @@
 
 | 阶段 | 待验收 |
 | --- | --- |
-| M2 | 确定性决策引擎、无促销基线、三策略与三情景、穷举参考 |
-| M3 | 真实 MCP、RAG、单 Agent 大促与复盘 |
 | M4 | LangGraph 持久状态、记忆、动态修订和人工确认 |
 | M5 | 无子 Agent 的 Deep Agents Harness、Promotion Planning Skill |
 | M6 | 经营分析、市场研究和供应链三个按需子 Agent、同快照研究和冲突处理 |

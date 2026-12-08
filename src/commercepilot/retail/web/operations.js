@@ -234,6 +234,23 @@ promo.addEventListener("submit", async event => {
 
 const askForm = $("#ask-form");
 const examples = [...document.querySelectorAll(".example")];
+function campaignMessage(reply) {
+  const profiles = { growth: "增长", balanced: "均衡", profit: "利润" };
+  const lines = [reply.message];
+  for (const [key, strategy] of Object.entries(reply.data.strategies || {})) {
+    if (strategy.status !== "feasible") continue;
+    const base = strategy.scenarios.find(scenario => scenario.scenario_id === "base");
+    lines.push(`${profiles[key]} · 基准销售额 ${money(base.revenue_cents)}，毛利率 ${percentage(base.margin_bps)}，最大补贴 ${money(strategy.max_subsidy_cents)}`);
+  }
+  return lines.join("\n");
+}
+
+function reviewMessage(reply) {
+  const revenue = reply.data.comparisons?.revenue_cents;
+  if (!revenue) return reply.message;
+  return `${reply.message}\n计划销售额 ${money(revenue.planned)}，模拟执行 ${money(revenue.simulated_actual)}，差额 ${money(revenue.delta)}。`;
+}
+
 async function ask(question) {
   if (!question.trim() || askForm.querySelector("button").disabled) return;
   const buttons = [askForm.querySelector("button"), ...examples];
@@ -248,6 +265,8 @@ async function ask(question) {
     if (reply.mode) $("#agent-mode").textContent = reply.mode === "model" ? "云端模型" : "本地演示模型";
     let answer = reply.message;
     if (reply.tool === "get_operating_metrics") answer = summarizeMetrics(reply.data);
+    if (reply.tool === "plan_campaign") answer = campaignMessage(reply);
+    if (reply.tool === "review_campaign") answer = reviewMessage(reply);
     if (reply.tool === "draft_direct_discount") {
       answer = promotionMessage(reply.data);
       if (reply.defaults.length) answer += "\n" + reply.defaults.join("；") + "。";
@@ -257,6 +276,7 @@ async function ask(question) {
       open.addEventListener("click", () => show("promotion"));
       messages.append(node("p", answer, "message assistant"), open);
     } else {
+      if (reply.defaults?.length) answer += "\n" + reply.defaults.join("；") + "。";
       messages.append(node("p", answer, "message assistant"));
     }
   } catch (error) {

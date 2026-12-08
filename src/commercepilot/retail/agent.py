@@ -1,7 +1,8 @@
+import asyncio
 import os
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -16,22 +17,50 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, StringConstraints, ValidationError
 
-from commercepilot.retail.fixtures import AS_OF
-from commercepilot.retail.metrics import AnalysisScope, operating_metrics
-from commercepilot.retail.operations import trace_result
-from commercepilot.retail.promotions import PromotionRequest, preview_promotion
+from commercepilot.retail.database import record_run
+from commercepilot.retail.decision_models import CampaignRequest
+from commercepilot.retail.fixtures import AS_OF, SNAPSHOT_ID, VERSION
+from commercepilot.retail.mcp_client import RetailMcp, ToolFailure, open_mcp
+from commercepilot.retail.metrics import AnalysisScope
+from commercepilot.retail.promotions import PromotionRequest
 
 PROMPT = (
     "你是模拟自营数码电商的内部运营助手。经营、库存、政策和竞品问题调用 "
-    "get_operating_metrics；单品直降试算调用 draft_direct_discount。"
+    "get_operating_metrics；单品直降调用 draft_direct_discount；大促规划和对比调用 plan_campaign；"
+    "模拟复盘调用 review_campaign。只调用一个符合意图的工具。"
     "应用已经解析当前查询的类目、预算和活动范围，工具接收到的是校验过的参数。"
     "不要输出私有信息、编造数值或执行真实交易。"
 )
 CATEGORIES = {"笔记本": "laptop", "显示器": "monitor", "手机": "phone", "键盘": "keyboard"}
 COMPLEX = re.compile(r"大促|双十一|双11|全品类|跨品类|组合毛利|整体毛利|三.{0,2}策略|情景")
-SALES = re.compile(r"销量|销售|毛利|库存|积压|流量|转化|政策|竞品|经营")
+SALES = re.compile(r"销量|销售|毛利|库存|积压|流量|转化|政策|竞品|经营|口径|规则|原理")
 PROMOTION = re.compile(r"促销|活动方案|直降|补贴|打折")
-AMOUNT = re.compile(r"(?:预算|上限|不超过)\s*(?:为|是)?\s*(\d+(?:\.\d{1,2})?)\s*(万)?\s*元")
+EXCLUSION = re.compile(r"排除|除了|不要|不含|不包含|不包括|不考虑|不参与|不选|跳过|剔除")
+SKU_CODE = re.compile(r"(?<![A-Z0-9])(?:LAP|MON|PHO|KEY)-[A-Z0-9]{1,5}(?![A-Z0-9])")
+LOOKBACK = re.compile(r"最近\s*(\d{1,3})\s*天")
+AMOUNT = re.compile(
+    r"(?:预算\s*(?:(?:上限|最多|至多|不超过)\s*)?|上限|不超过)\s*(?:为|是|:)?\s*"
+    r"(\d+(?:\.\d{1,2})?)\s*(万)?\s*元"
+)
+CAMPAIGN_START = re.compile(
+    r"(?:(?:活动)?(?:开始|起始)(?:日期|日)?\s*(?:为|是|:)?\s*)?"
+    r"(\d{4}-\d{2}-\d{2})(?:\s*(?:开始|起))?"
+)
+CAMPAIGN_DAYS = re.compile(r"(?:活动(?:期限|时长)?|持续)\s*(?:最多|至多|不超过)?\s*(\d+)\s*天")
+DISCOUNT = re.compile(r"(?:直降|折扣)\s*(\d+(?:\.\d{1,2})?)\s*%")
+SKU_MARGIN = re.compile(
+    r"(?:单品|SKU)\s*(?:最低)?毛利率?\s*(?:至少|不低于|≥|>=)?\s*(\d+(?:\.\d{1,2})?)\s*%"
+)
+PORTFOLIO_MARGIN = re.compile(
+    r"(?:组合|整体)\s*毛利率?\s*(?:至少|不低于|≥|>=)?\s*(\d+(?:\.\d{1,2})?)\s*%"
+)
+UNPARSED_CONSTRAINT = re.compile(
+    r"\d|[%元]|预算|折扣|毛利|限量|清仓率|缺货|每件|每单|每个|单件|"
+    r"最多|至少|不超过|不低于|上限|下限|左右|以内|以上|以下|以外|"
+    r"提前|延后|之前|之后|以前|以后|截止|截至|直到|直至|结束|开始|起始|日期|"
+    r"周末|工作日|今天|明天|后天|[本上下]周|月底|月初|"
+    r"[零〇一二两三四五六七八九十百千万]+\s*(?:天|周|月|件|折)|[<>≤≥]"
+)
 MODEL_QUESTION = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
 ]
@@ -46,94 +75,212 @@ class Intent:
     scope: AnalysisScope
     promotion: PromotionRequest | None = None
     defaults: tuple[str, ...] = ()
+    campaign: CampaignRequest | None = None
+    review: bool = False
+    evidence_query: str | None = None
 
     @property
     def tool_name(self) -> str:
+        if self.campaign:
+            return "review_campaign" if self.review else "plan_campaign"
         return "draft_direct_discount" if self.promotion else "get_operating_metrics"
 
 
 def check_question(message: str) -> Intent:
-    message = normalize("NFKC", message).upper().replace(",", "")
-    if COMPLEX.search(message):
-        raise ValueError("跨品类大促模拟尚未接入。当前可查询经营数据或试算单品直降。")
+    message = normalize("NFKC", message).upper()
+    message = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", message)
     selected = [category for label, category in CATEGORIES.items() if label in message]
-    if len(selected) > 1 or re.search(r"排除|除了|不要|不包含", message):
+    if COMPLEX.search(message) or "复盘" in message:
+        return _campaign_intent(message, selected)
+    if len(selected) > 1 or EXCLUSION.search(message):
         raise ValueError("请指定一个类目，或使用直降表单设置需排除的 SKU。")
-    skus = set(re.findall(r"(?<![A-Z0-9])(?:LAP|MON|PHO|KEY)-[A-Z0-9]{1,5}(?![A-Z0-9])", message))
+    skus = set(SKU_CODE.findall(message))
     if len(skus) > 1:
         raise ValueError("经营问答一次支持一个具体 SKU。")
     scope = AnalysisScope(
         category=selected[0] if selected else None,
         sku=next(iter(skus), None),
-        days=int(match[1]) if (match := re.search(r"最近\s*(\d{1,3})\s*天", message)) else 30,
+        days=int(match[1]) if (match := LOOKBACK.search(message)) else 30,
     )
     if PROMOTION.search(message) and not re.search(r"促销政策|促销资格", message):
-        prices = AMOUNT.findall(message)
-        if len(prices) != 1:
-            raise ValueError("请给出一个明确的直降补贴预算，例如「键盘积压直降，预算 2 万元」。")
-        amount, scale = prices[0]
-        cents = int(Decimal(amount) * (1_000_000 if scale else 100))
-        date_match = re.search(r"\d{4}-\d{2}-\d{2}", message)
-        duration = re.search(r"(?:活动|持续)\s*(\d{1,3})\s*天", message)
-        discount = re.search(r"(?:直降|折扣)\s*(\d{1,2})\s*%", message)
-        margin = re.search(
-            r"(?:单品|SKU)\s*(?:最低)?毛利率?\s*(?:至少|不低于|≥|>=)?\s*(\d+(?:\.\d{1,2})?)\s*%",
-            message,
-        )
-        if re.search(r"限量|清仓率|缺货|库存上限", message) or ("毛利" in message and not margin):
-            raise ValueError("请使用明确的单品毛利约束。限量和缺货情景待大促模拟阶段支持。")
-
-        defaults = tuple(
-            text
-            for value, text in (
-                (date_match, "开始日默认是快照次日"),
-                (duration, "活动期限默认 7 天"),
-                (discount, "折扣默认 10%"),
-            )
-            if value is None
-        )
-        return Intent(
-            scope,
-            PromotionRequest(
-                scope=scope,
-                budget_cents=cents,
-                campaign_start=date.fromisoformat(date_match[0])
-                if date_match
-                else AS_OF + timedelta(days=1),
-                campaign_days=int(duration[1]) if duration else 7,
-                discount_bps=int(discount[1]) * 100 if discount else 1000,
-                min_sku_margin_bps=int(Decimal(margin[1]) * 100) if margin else None,
-            ),
-            defaults,
-        )
+        return _promotion_intent(message, scope)
     if not (selected or skus or SALES.search(message)):
         raise ValueError("请问具体经营问题，例如「最近 30 天键盘销量、库存和政策怎么样？」。")
-    return Intent(scope)
+    return Intent(
+        scope, evidence_query=message if re.search(r"政策|口径|规则|原理", message) else None
+    )
+
+
+def _campaign_intent(message: str, categories: list[str]) -> Intent:
+    budget, margin = AMOUNT.search(message), PORTFOLIO_MARGIN.search(message)
+    if not (budget and margin):
+        raise ValueError("请提供大促预算和组合毛利率底线，例如：预算 50 万元，整体毛利至少 15%。")
+    start = CAMPAIGN_START.search(message)
+    duration = CAMPAIGN_DAYS.search(message)
+    lookback = LOOKBACK.search(message)
+    remaining = re.sub(r"双11|三种策略|低基高", "", message)
+    for pattern in (AMOUNT, PORTFOLIO_MARGIN, CAMPAIGN_START, CAMPAIGN_DAYS, LOOKBACK):
+        remaining = pattern.sub("", remaining, count=1)
+    if EXCLUSION.search(remaining) or UNPARSED_CONSTRAINT.search(remaining):
+        raise ValueError("大促包含待澄清的条件；可用 campaign CLI 明确传入活动和排除参数。")
+    defaults = []
+    if start is None:
+        defaults.append("开始日默认是 Golden Demo 的 2026-11-05")
+    if duration is None:
+        defaults.append("活动期限默认 7 天")
+    request = CampaignRequest(
+        as_of=AS_OF,
+        campaign_start=date.fromisoformat(start[1]) if start else date(2026, 11, 5),
+        campaign_days=int(duration[1]) if duration else 7,
+        lookback_days=int(lookback[1]) if lookback else 30,
+        categories=categories or tuple(CATEGORIES.values()),
+        budget_cents=int(Decimal(budget[1]) * (1_000_000 if budget[2] else 100)),
+        min_portfolio_margin_bps=int(Decimal(margin[1]) * 100),
+    )
+    return Intent(
+        AnalysisScope(), defaults=tuple(defaults), campaign=request, review="复盘" in message
+    )
+
+
+def _promotion_intent(message: str, scope: AnalysisScope) -> Intent:
+    budget = AMOUNT.search(message)
+    if not budget:
+        raise ValueError("请给出一个明确的直降补贴预算，例如「键盘积压直降，预算 2 万元」。")
+    start = CAMPAIGN_START.search(message)
+    duration = CAMPAIGN_DAYS.search(message)
+    discount = DISCOUNT.search(message)
+    margin = SKU_MARGIN.search(message)
+
+    # Leave any second or unrecognized constraint visible before applying defaults.
+    remaining = SKU_CODE.sub("", message)
+    for pattern in (LOOKBACK, AMOUNT, CAMPAIGN_START, CAMPAIGN_DAYS, DISCOUNT, SKU_MARGIN):
+        remaining = pattern.sub("", remaining, count=1)
+    if UNPARSED_CONSTRAINT.search(remaining):
+        raise ValueError("存在未能解析或重复的促销条件。请明确活动日期、天数、折扣和单品毛利下限。")
+
+    defaults = tuple(
+        text
+        for value, text in (
+            (start, "开始日默认是快照次日"),
+            (duration, "活动期限默认 7 天"),
+            (discount, "折扣默认 10%"),
+        )
+        if value is None
+    )
+    return Intent(
+        scope,
+        PromotionRequest(
+            scope=scope,
+            budget_cents=int(Decimal(budget[1]) * (1_000_000 if budget[2] else 100)),
+            campaign_start=date.fromisoformat(start[1]) if start else AS_OF + timedelta(days=1),
+            campaign_days=int(duration[1]) if duration else 7,
+            discount_bps=int(Decimal(discount[1]) * 100) if discount else 1000,
+            min_sku_margin_bps=int(Decimal(margin[1]) * 100) if margin else None,
+        ),
+        defaults,
+    )
 
 
 @dataclass(frozen=True)
 class OperationsContext:
-    dsn: str
+    client: RetailMcp
     intent: Intent
+    spans: list[dict] = field(default_factory=list)
 
 
 @tool("get_operating_metrics", response_format="content_and_artifact", return_direct=True)
-def _metrics(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict | None]:
+async def _metrics(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict | None]:
     """查询成交销量、销售、库存、政策或竞品指标。"""
     context = runtime.context
-    if context.intent.promotion:
-        return "当前问题需要直降试算。", None
-    return "已读取经营快照。", operating_metrics(context.dsn, context.intent.scope)
+    if context.intent.tool_name != "get_operating_metrics":
+        return "当前问题需要其他工具。", None
+    result = await context.client.call(
+        "get_operating_metrics",
+        {"scope": context.intent.scope.model_dump()},
+        context.spans,
+    )
+    if query := context.intent.evidence_query:
+        evidence = await context.client.call("retrieve_knowledge", {"query": query}, context.spans)
+        result["evidence"] = evidence["evidence"]
+    return "已读取经营快照。", result
 
 
 @tool("draft_direct_discount", response_format="content_and_artifact", return_direct=True)
-def _promotion(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict | None]:
+async def _promotion(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict | None]:
     """用校验过的预算、档位和活动日期生成单品直降草稿。"""
     context = runtime.context
     request = context.intent.promotion
     if request is None:
         return "当前查询缺少试算条件。", None
-    return "已试算单品直降。", preview_promotion(context.dsn, request)
+    result = await context.client.call(
+        "draft_direct_discount",
+        {"request": request.model_dump(mode="json")},
+        context.spans,
+    )
+    return "已试算单品直降。", result
+
+
+@tool("plan_campaign", response_format="content_and_artifact", return_direct=True)
+async def _campaign(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict | None]:
+    """Research historical and policy evidence, then calculate comparable campaign plans."""
+    context = runtime.context
+    request = context.intent.campaign
+    if request is None or context.intent.review:
+        return "缺少大促规划条件。", None
+    history = await context.client.call(
+        "get_promotion_history",
+        {"categories": list(request.categories), "limit": 8},
+        context.spans,
+    )
+    evidence = await context.client.call(
+        "retrieve_knowledge",
+        {
+            "query": "营销政策 最低SKU毛利率 活动期限 促销补贴预算 组合毛利率",
+            "doc_type": "marketing",
+        },
+        context.spans,
+    )
+    result = await context.client.call(
+        "optimize_campaign",
+        {"request": request.model_dump(mode="json")},
+        context.spans,
+    )
+    result["research"] = {"historical_promotions": history, "policy_evidence": evidence["evidence"]}
+    if "run_id" in result:
+        result["decision_run_id"] = result["run_id"]
+    if not evidence["evidence"]:
+        result.setdefault("warnings", []).append("当前检索没有政策解释证据，请检查知识索引。")
+    message = "已比较增长、均衡和利润策略。"
+    if result["status"] == "needs_review":
+        message = "当前政策需要人工核对，暂未生成草稿。"
+    elif result["status"] != "feasible":
+        message = "本次搜索没有可提交的合规草稿，详见求解状态。"
+    return message, result
+
+
+@tool("review_campaign", response_format="content_and_artifact", return_direct=True)
+async def _review(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict | None]:
+    """Replay a frozen validated campaign and compare synthetic execution against its plan."""
+    context = runtime.context
+    request = context.intent.campaign
+    if request is None or not context.intent.review:
+        return "缺少活动复盘条件。", None
+    result = await context.client.call(
+        "replay_campaign",
+        {"request": request.model_dump(mode="json")},
+        context.spans,
+    )
+    evidence = await context.client.call(
+        "retrieve_knowledge",
+        {
+            "query": "复盘口径 计划与执行 隔离环境 模拟执行",
+            "doc_type": "business",
+        },
+        context.spans,
+    )
+    result["evidence"] = evidence["evidence"]
+    message = "已对比计划与隔离模拟执行。" if result["status"] == "ok" else "当前没有可复盘的方案。"
+    return message, result
 
 
 class DemoModel(BaseChatModel):
@@ -181,12 +328,15 @@ class OperationsAgent:
             chat = DemoModel()
         self.runner = create_agent(
             model=chat,
-            tools=[_metrics, _promotion],
+            tools=[_metrics, _promotion, _campaign, _review],
             context_schema=OperationsContext,
             system_prompt=PROMPT,
         )
 
     def ask(self, message: str) -> dict:
+        return asyncio.run(self.aask(message))
+
+    async def aask(self, message: str, client: RetailMcp | None = None) -> dict:
         try:
             intent = check_question(message)
         except ValidationError:
@@ -198,12 +348,31 @@ class OperationsAgent:
         except ValueError as exc:
             return {"status": "needs_input", "mode": self.mode, "message": str(exc)}
 
+        try:
+            if client is None:
+                async with open_mcp(self.dsn) as connection:
+                    return await self._run(message, intent, connection)
+            return await self._run(message, intent, client)
+        except ToolFailure as exc:
+            return {
+                "status": "timeout" if exc.code == "TIMEOUT" else "error",
+                "mode": self.mode,
+                "error_type": exc.code,
+                "message": str(exc),
+            }
+
+    async def _run(self, message: str, intent: Intent, client: RetailMcp) -> dict:
         started = datetime.now(UTC)
-        reply = self.runner.invoke(
-            {"messages": [HumanMessage(content=message)]},
-            config={"recursion_limit": 4},
-            context=OperationsContext(self.dsn, intent),
-        )
+        context = OperationsContext(client, intent)
+        try:
+            reply = await self.runner.ainvoke(
+                {"messages": [HumanMessage(content=message)]},
+                config={"recursion_limit": 4},
+                context=context,
+            )
+        except ToolFailure:
+            await asyncio.to_thread(self._trace, started, context.spans)
+            raise
         tool_result = next(
             (
                 item
@@ -218,9 +387,8 @@ class OperationsAgent:
                 "mode": self.mode,
                 "message": "本次未取得所需的工具结果，请明确查询对象或使用结构化表单。",
             }
-        data = trace_result(
-            self.dsn, "retail.agent", started, tool_result.name, tool_result.artifact
-        )
+        trace = await asyncio.to_thread(self._trace, started, context.spans)
+        data = {**tool_result.artifact, **trace, "tool_spans": context.spans}
         return {
             "status": data.get("status", "ok"),
             "mode": self.mode,
@@ -229,3 +397,15 @@ class OperationsAgent:
             "defaults": list(intent.defaults),
             "data": data,
         }
+
+    def _trace(self, started: datetime, spans: list[dict]) -> dict:
+        return record_run(
+            self.dsn,
+            "retail.agent",
+            started,
+            {"snapshot_id": SNAPSHOT_ID, "fixture_version": VERSION},
+            tuple(
+                ("tool.completed" if span["status"] == "ok" else "tool.failed", span)
+                for span in spans
+            ),
+        )
