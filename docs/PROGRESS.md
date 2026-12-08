@@ -1,5 +1,30 @@
 # CommercePilot 交付进度
 
+## V4.1 M5 · Deep Agents 单运营 Harness · 2026-12-09
+
+- 以 `deepagents==0.7.46` 实现可选 `deep_single`，保留 M4 基线默认入口。大促使用原生待办、按需读取 Promotion Planning Skill、查询历史活动和营销政策、在隔离虚拟文件中保存及回读资料，再交给同一个确定性引擎。两种模式共用 Skill v1.0.0 与候选域。
+- 关闭默认通用子 Agent 和专业委托，限制工具白名单、虚拟文件路径、文件大小、模型与 MCP 调用、token 和耗时。费用按配置估算，未知价格显示 `unknown`。trace 记录已执行步骤、模型可见工具、文件和证据引用。真实验证中子 Agent 调用数为 0。
+- 使用同快照验证 M4 接续、复用与确认。换用 M5 执行时，35 万元和 SKU 排除修订复用原四份报告，仅重新请求优化器；旧提案确认仍被阻断。
+
+| Qwen Plus 隔离对照，每个格 3 次 | 通过 | 模型／MCP 调用 | 平均输入 token | 平均端到端耗时 |
+| --- | ---: | ---: | ---: | ---: |
+| M4 基线 · S1 经营查询 | 3/3 | 1／1 | 250 | 1.50 秒 |
+| M5 Harness · S1 经营查询 | 3/3 | 1／1 | 985 | 1.47 秒 |
+| M4 基线 · S3/S4 大促比较 | 3/3 | 1／3 | 584 | 2.45 秒 |
+| M5 Harness · S3/S4 大促比较 | 3/3 | 6／3 | 11,858 | 11.69 秒 |
+
+两种模式的三种可行策略及模拟数值一致。这批样本体现了待办、文件和工具编排的额外模型开销。离线对照的 12 次运行也全部通过。首次云对照误与政策冲突回归测试共用库，基线有一次正确返回 `needs_review`，随后新建独立基准库并重跑上表。
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `uv run --with 'deepagents==0.7.46' python sdk_probe.py`、`uv add 'deepagents==0.7.46'`、`uv sync --locked` | 最终均退出 0。实际模型工具绑定确认移除了委托和写入工具；以 `TodoListMiddleware` 显式接入待办，Skill 目录使用合规的连字符命名。 |
+| `uv run --locked python -m commercepilot migrate`、`seed`、`knowledge-ingest` | 均退出 0，原生 PostgreSQL 18.7、pgvector 0.8.7。30 天键盘销量保持为 482 件。 |
+| `uv run --locked python -m commercepilot ask --agent deep_single '双十一跨品类大促，预算50万元，整体毛利至少15%'` | 离线和真实模型最终均退出 0。首轮真实调用触及图步数上限；随后由独立的模型／工具预算和阶段白名单控制复杂任务。 |
+| `uv run --locked python -m commercepilot harness-compare --trials 3` | 离线及真实模型隔离对照均退出 0，`same_feasible_decision=true`。 |
+| `uv run --locked pytest -q`（设置隔离库 DSN）、`uv run --locked ruff check src tests`、`git diff --check` | 均退出 0，44 项通过。 |
+
+M5 通过验收。下一阶段 M6 将增加经营、市场和供应链三个按需子 Agent 及相应角色 Skill。[M5 ADR](adr/0008-deep-single-harness.md) · [M5 学习笔记](learning/07-deep-single-harness.md)
+
 ## V4.1 M4 · 持久会话、动态修订与人工确认 · 2026-12-09
 
 - 单运营 Agent 覆盖 S1–S6。PostgreSQL checkpoint 保存线程、需求版本和待确认状态，重启后可通过相同的本地会话令牌接续。结构化预算、排除名单、活动时间和毛利等硬约束独立于摘要。长结果存到按线程授权的 `app` 产物表，报告、情景和可核查事实可按运行读取。
@@ -115,7 +140,6 @@ M1 收尾完成。下一阶段为 M2 的逐日模拟、三策略和三情景、�
 
 | 阶段 | 待验收 |
 | --- | --- |
-| M5 | 无子 Agent 的 Deep Agents Harness、Promotion Planning Skill |
 | M6 | 经营分析、市场研究和供应链三个按需子 Agent、同快照研究和冲突处理 |
 | M7 | Data Hub、Eval Hub、受控架构比较、Bad Case 回归 |
 | M8 | 干净环境复现、CLI/可选界面、开源交付 |

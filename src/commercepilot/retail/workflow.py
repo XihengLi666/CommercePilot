@@ -501,7 +501,15 @@ class RetailWorkflow:
 
         async def run():
             # Each sync workflow call owns an event loop. HTTP pools cannot cross those loops.
-            runner = OperationsAgent(self.dsn) if self.agent.mode == "model" else self.agent
+            runner = (
+                OperationsAgent(
+                    self.dsn,
+                    variant=self.agent.variant,
+                    limits=self.agent.limits,
+                )
+                if self.agent.mode == "model"
+                else self.agent
+            )
             try:
                 async with open_mcp(
                     self.dsn, owner=str(owner), snapshot_id=snapshot_id, as_of=metadata["as_of"]
@@ -588,6 +596,8 @@ class RetailWorkflow:
             "snapshot_id": snapshot_id,
             "tool": output.get("tool"),
             "agent_mode": output.get("mode"),
+            "agent_variant": output.get("agent_variant", self.agent.variant),
+            "harness": output.get("harness"),
             "model_usage": output.get("model_usage"),
             "artifact_ref": str(run_id) if document is not None else None,
             "proposal": proposal,

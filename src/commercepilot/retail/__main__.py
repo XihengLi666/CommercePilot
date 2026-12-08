@@ -15,6 +15,8 @@ from commercepilot.retail.agent import OperationsAgent, Question
 from commercepilot.retail.campaign import run_campaign
 from commercepilot.retail.decision_models import CATEGORIES, DEFAULT_WEIGHTS, CampaignRequest
 from commercepilot.retail.fixtures import AS_OF, SNAPSHOT_ID
+from commercepilot.retail.harness import AGENT_VARIANTS
+from commercepilot.retail.harness_compare import compare_harness
 from commercepilot.retail.knowledge import DOMAINS, ingest_knowledge
 from commercepilot.retail.mcp_client import ToolFailure, mcp_smoke
 from commercepilot.retail.metrics import AnalysisScope
@@ -62,6 +64,9 @@ def main() -> int:
     campaign.add_argument("--requirements-version", type=int, default=1)
     ask = commands.add_parser("ask", help="向单运营 Agent 提问")
     ask.add_argument("message")
+    ask.add_argument("--agent", choices=AGENT_VARIANTS)
+    comparison = commands.add_parser("harness-compare", help="对照 M4 单 Agent 与 M5 Harness")
+    comparison.add_argument("--trials", type=int, default=3, choices=range(1, 4))
     commands.add_parser("knowledge-ingest", help="分块并索引冻结经营知识")
     commands.add_parser("mcp-smoke", help="验证 stdio 工具、资源与 Prompt")
     rag_eval = commands.add_parser("rag-eval", help="对照 dense 与 hybrid 检索")
@@ -99,7 +104,11 @@ def main() -> int:
                     ),
                 )
             case "ask":
-                output = OperationsAgent(app).ask(Question(message=args.message).message)
+                output = OperationsAgent(app, variant=args.agent).ask(
+                    Question(message=args.message).message
+                )
+            case "harness-compare":
+                output = compare_harness(app, args.trials)
             case "knowledge-ingest":
                 output = ingest_knowledge(database.admin_dsn(), SNAPSHOT_ID)
             case "rag-eval":
@@ -108,20 +117,24 @@ def main() -> int:
                 output = asyncio.run(mcp_smoke(app))
             case "campaign":
                 weights = {args.profile: args.weights_bps} if args.weights_bps else {}
-                output = run_campaign(app, args.snapshot_id, CampaignRequest(
-                    request_id=args.request_id,
-                    requirements_version=args.requirements_version,
-                    as_of=args.as_of,
-                    campaign_start=args.start,
-                    campaign_days=args.campaign_days,
-                    lookback_days=args.lookback_days,
-                    categories=args.category or CATEGORIES,
-                    budget_cents=args.budget_cents,
-                    min_portfolio_margin_bps=args.min_portfolio_margin_bps,
-                    excluded_skus=args.exclude,
-                    objective_profile=args.profile,
-                    objective_weights_bps=weights,
-                ))
+                output = run_campaign(
+                    app,
+                    args.snapshot_id,
+                    CampaignRequest(
+                        request_id=args.request_id,
+                        requirements_version=args.requirements_version,
+                        as_of=args.as_of,
+                        campaign_start=args.start,
+                        campaign_days=args.campaign_days,
+                        lookback_days=args.lookback_days,
+                        categories=args.category or CATEGORIES,
+                        budget_cents=args.budget_cents,
+                        min_portfolio_margin_bps=args.min_portfolio_margin_bps,
+                        excluded_skus=args.exclude,
+                        objective_profile=args.profile,
+                        objective_weights_bps=weights,
+                    ),
+                )
     except (OSError, ValueError, LookupError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

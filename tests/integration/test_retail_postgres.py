@@ -13,10 +13,12 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from commercepilot.retail import database
+from commercepilot.retail.agent import OperationsAgent, check_question
 from commercepilot.retail.api import create_app
 from commercepilot.retail.campaign import run_campaign
 from commercepilot.retail.decision_models import CampaignRequest
 from commercepilot.retail.fixtures import AS_OF, SNAPSHOT_ID
+from commercepilot.retail.harness import HISTORY_REPORT, POLICY_REPORT, SKILL_PATH, HarnessLimits
 from commercepilot.retail.knowledge import DOMAINS, ingest_knowledge
 from commercepilot.retail.mcp_client import ToolFailure, mcp_smoke, open_mcp
 from commercepilot.retail.rag_eval import evaluate_retrieval
@@ -25,6 +27,7 @@ from commercepilot.retail.rag_eval import evaluate_retrieval
 @pytest.fixture(autouse=True)
 def offline_model(monkeypatch):
     monkeypatch.delenv("COMMERCEPILOT_MODEL", raising=False)
+    monkeypatch.delenv("COMMERCEPILOT_AGENT_VARIANT", raising=False)
     monkeypatch.delenv("COMMERCEPILOT_EMBEDDING_MODEL", raising=False)
 
 
@@ -736,3 +739,102 @@ def test_m4_inventory_refresh_rebinds_only_unchanged_evidence(native_database):
                 assert conflict.status_code == 409 and "政策" in conflict.json()["detail"]
         finally:
             conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
+
+
+def test_m5_real_deep_harness_shared_decisions_and_task_files(native_database):
+    admin, app = native_database
+    database.seed(admin)
+    ingest_knowledge(admin, SNAPSHOT_ID)
+    question = "双十一跨品类大促，预算50万元，整体毛利至少15%"
+
+    async def verify():
+        baseline = OperationsAgent(app, variant="baseline")
+        deep = OperationsAgent(app, variant="deep_single")
+        async with open_mcp(app) as mcp:
+            intent = check_question(question)
+            base = await baseline.run_prepared(question, intent, mcp)
+            plan = await deep.run_prepared(question, intent, mcp)
+            assert base["status"] == plan["status"] == "feasible"
+            assert base["data"]["input_hash"] == plan["data"]["input_hash"]
+            for profile in ("growth", "balanced", "profit"):
+                assert base["data"]["strategies"][profile] == plan["data"]["strategies"][profile]
+            harness = plan["harness"]
+            assert harness["subagent_calls"] == 0 and not {"task", "execute"} & set(
+                harness["visible_tools"]
+            )
+            assert harness["mcp_calls"] == base["harness"]["mcp_calls"] == 3
+            assert harness["todos"] and harness["loaded_files"] == [POLICY_REPORT, SKILL_PATH]
+            assert {HISTORY_REPORT, POLICY_REPORT} == set(harness["report_files"])
+            assert plan["data"]["planning_evidence_ids"]
+            assert [span["tool"] for span in plan["data"]["tool_spans"]] == [
+                "get_promotion_history",
+                "retrieve_knowledge",
+                "optimize_campaign",
+            ]
+            skill = next(event for event in harness["events"] if event["event"] == "skill.loaded")
+            baseline_skill = next(
+                event for event in base["harness"]["events"] if event["event"] == "skill.loaded"
+            )
+            assert skill["sha256"] == baseline_skill["sha256"] and skill["method"] == "read_file"
+
+            simple = "最近30天键盘销量和库存"
+            clean = await deep.run_prepared(simple, check_question(simple), mcp)
+            assert clean["status"] == "ok" and clean["data"]["totals"]["units"] == 482
+            assert clean["harness"]["loaded_files"] == []
+            assert clean["harness"]["report_files"] == {}
+            assert clean["harness"]["visible_tools"] == ["get_operating_metrics"]
+
+            limited = OperationsAgent(
+                app, variant="deep_single", limits=HarnessLimits(model_calls=1)
+            )
+            stopped = await limited.run_prepared(question, intent, mcp)
+            assert stopped["status"] == "error" and stopped["error_type"] == "MODEL_CALL_LIMIT"
+            assert stopped["harness"]["mcp_calls"] == 0
+            assert "data" not in stopped
+            return plan, stopped
+
+    plan, stopped = asyncio.run(verify())
+    with database.connect(admin) as conn:
+        events = {
+            event["event_type"]: event["payload"]
+            for event in conn.execute(
+                "SELECT event_type, payload FROM observability.run_events WHERE run_id = %s",
+                (plan["data"]["run_id"],),
+            )
+        }
+        assert events["harness.completed"] == {
+            "snapshot_id": SNAPSHOT_ID,
+            "fixture_version": "retail-v1",
+            "variant": "deep_single",
+            "subagent_calls": 0,
+        }
+        assert events["harness.skill.loaded"]["method"] == "read_file"
+        assert conn.execute(
+            "SELECT 1 FROM observability.run_events WHERE run_id = %s AND event_type = %s",
+            (stopped["trace_id"], "harness.run.blocked"),
+        ).fetchone()
+
+
+def test_m5_deep_harness_reuses_m4_checkpoint_reports_and_confirmation(
+    native_database, monkeypatch
+):
+    admin, app = native_database
+    monkeypatch.setenv("COMMERCEPILOT_AGENT_VARIANT", "deep_single")
+    database.seed(admin)
+    ingest_knowledge(admin, SNAPSHOT_ID)
+    with TestClient(create_app(app)) as client:
+        headers = _owner_headers(client)
+        thread_id = _thread(client, headers)
+        original = _send(
+            client, headers, thread_id, message="双十一跨品类大促，预算50万元，整体毛利至少15%"
+        )
+        assert original["status"] == "awaiting_confirmation"
+        assert original["agent_variant"] == "deep_single"
+        revised = _send(client, headers, thread_id, message="预算降至35万元，排除 KEY-D")
+        assert revised["status"] == "awaiting_confirmation" and revised["requirements_version"] == 2
+        assert [span["tool"] for span in revised["tool_spans"]] == ["optimize_campaign"]
+        assert revised["harness"]["mcp_calls"] == 1 and revised["harness"]["subagent_calls"] == 0
+        assert all(ref["action"] == "reused" for ref in revised["report_refs"])
+        assert _confirm(client, headers, original).status_code == 409
+        approved = _confirm(client, headers, revised)
+        assert approved.status_code == 200 and approved.json()["status"] == "approved"

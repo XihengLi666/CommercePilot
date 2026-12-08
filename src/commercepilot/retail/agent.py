@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import re
 from collections.abc import Sequence
@@ -9,17 +10,37 @@ from typing import Annotated, Literal
 from unicodedata import normalize
 from uuid import uuid4
 
+from deepagents.backends.utils import create_file_data
 from langchain.agents import create_agent
 from langchain.tools import ToolRuntime, tool
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, StringConstraints, ValidationError
+from langgraph.errors import GraphRecursionError
+from langgraph.types import Command
+from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
 from commercepilot.retail.database import record_run
 from commercepilot.retail.decision_models import CampaignRequest
-from commercepilot.retail.fixtures import AS_OF, VERSION
+from commercepilot.retail.fixtures import AS_OF, VERSION, content_hash
+from commercepilot.retail.harness import (
+    AGENT_VARIANTS,
+    HISTORY_REPORT,
+    HISTORY_TOOL,
+    POLICY_REPORT,
+    POLICY_TOOL,
+    REPORT_LIMIT,
+    AgentVariant,
+    HarnessDemoModel,
+    HarnessGuard,
+    HarnessLimits,
+    HarnessRun,
+    HarnessStop,
+    deep_runner,
+    pinned_baseline_prompt,
+    skill_files,
+)
 from commercepilot.retail.mcp_client import RetailMcp, ToolFailure, open_mcp
 from commercepilot.retail.metrics import AnalysisScope
 from commercepilot.retail.promotions import PromotionRequest
@@ -185,8 +206,13 @@ def _promotion_intent(message: str, scope: AnalysisScope) -> Intent:
 class OperationsContext:
     client: RetailMcp
     intent: Intent
+    harness: HarnessRun
     spans: list[dict] = field(default_factory=list)
     cached_research: dict | None = None
+
+    async def call(self, name: str, arguments: dict) -> dict:
+        self.harness.consume_mcp()
+        return await self.client.call(name, arguments, self.spans)
 
 
 @tool("get_operating_metrics", response_format="content_and_artifact", return_direct=True)
@@ -195,13 +221,11 @@ async def _metrics(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict |
     context = runtime.context
     if context.intent.tool_name != "get_operating_metrics":
         return "当前问题需要其他工具。", None
-    result = await context.client.call(
-        "get_operating_metrics",
-        {"scope": context.intent.scope.model_dump()},
-        context.spans,
+    result = await context.call(
+        "get_operating_metrics", {"scope": context.intent.scope.model_dump()}
     )
     if query := context.intent.evidence_query:
-        evidence = await context.client.call("retrieve_knowledge", {"query": query}, context.spans)
+        evidence = await context.call("retrieve_knowledge", {"query": query})
         result["evidence"] = evidence["evidence"]
     return "已读取经营快照。", result
 
@@ -213,43 +237,129 @@ async def _promotion(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict
     request = context.intent.promotion
     if request is None:
         return "当前查询缺少试算条件。", None
-    result = await context.client.call(
-        "draft_direct_discount",
-        {"request": request.model_dump(mode="json")},
-        context.spans,
+    result = await context.call(
+        "draft_direct_discount", {"request": request.model_dump(mode="json")}
     )
     return "已试算单品直降。", result
 
 
+async def _campaign_history(context: OperationsContext) -> dict:
+    if context.cached_research is not None:
+        return context.cached_research["historical_promotions"]
+    return await context.call(
+        "get_promotion_history",
+        {"categories": list(context.intent.campaign.categories), "limit": 8},
+    )
+
+
+async def _campaign_policy(context: OperationsContext) -> list[dict]:
+    if context.cached_research is not None:
+        return context.cached_research["policy_evidence"]
+    result = await context.call(
+        "retrieve_knowledge",
+        {
+            "query": "营销政策 最低SKU毛利率 活动期限 促销补贴预算 组合毛利率",
+            "doc_type": "marketing",
+        },
+    )
+    return result["evidence"]
+
+
+def _report_file(
+    runtime, path: str, data: dict, evidence_ids: list[str], tool_name: str
+) -> Command:
+    content = json.dumps(data, ensure_ascii=False, indent=2)
+    size = len(content.encode())
+    if size > REPORT_LIMIT:
+        raise HarnessStop("FILE_LIMIT", "研究报告超过任务文件大小上限。")
+    run = runtime.context.harness
+    metadata = {"bytes": size, "sha256": content_hash(content), "evidence_ids": evidence_ids}
+    run.report_files[path] = metadata
+    run.note("file.offloaded", path=path, **metadata)
+    run.note(
+        "research.reused" if runtime.context.cached_research else "research.completed",
+        tool=tool_name,
+        evidence_count=len(evidence_ids),
+    )
+    handoff = "证据 ID " + "、".join(evidence_ids) if evidence_ids else "未找到适用证据"
+    return Command(
+        update={
+            "files": {path: create_file_data(content)},
+            "messages": [
+                ToolMessage(
+                    content=f"{handoff}。完整资料见 {path}。",
+                    name=tool_name,
+                    tool_call_id=runtime.tool_call_id,
+                )
+            ],
+        }
+    )
+
+
+@tool(HISTORY_TOOL)
+async def _research_history(runtime: ToolRuntime[OperationsContext]) -> Command:
+    """查询同快照的历史促销，并返回任务内历史活动报告的引用。"""
+    context = runtime.context
+    history = await _campaign_history(context)
+    ids = [entry["campaign_id"] for entry in history["items"]]
+    result = _report_file(runtime, HISTORY_REPORT, history, ids, HISTORY_TOOL)
+    context.harness.research["historical_promotions"] = history
+    return result
+
+
+@tool(POLICY_TOOL)
+async def _research_policy(runtime: ToolRuntime[OperationsContext]) -> Command:
+    """检索同快照适用的营销政策，并返回任务内政策证据文件的引用。"""
+    context = runtime.context
+    evidence = await _campaign_policy(context)
+    data = {"snapshot_id": context.client.snapshot_id, "evidence": evidence}
+    result = _report_file(
+        runtime, POLICY_REPORT, data, [entry["id"] for entry in evidence], POLICY_TOOL
+    )
+    context.harness.research["policy_evidence"] = evidence
+    return result
+
+
+Direction = Literal[
+    "hold_regular_price", "limited_clearance", "limited_markdown", "market_response"
+]
+
+
 @tool("plan_campaign", response_format="content_and_artifact", return_direct=True)
-async def _campaign(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict | None]:
-    """Research historical and policy evidence, then calculate comparable campaign plans."""
+async def _campaign(
+    runtime: ToolRuntime[OperationsContext],
+    directions: Annotated[list[Direction], Field(min_length=1, max_length=4)] | None = None,
+) -> tuple[str, dict | None]:
+    """用候选方向说明研究判断，调用确定性引擎比较三种方案。方向不改变候选域。"""
     context = runtime.context
     request = context.intent.campaign
     if request is None or context.intent.review:
         return "缺少大促规划条件。", None
-    research = context.cached_research
-    if research is None:
-        history = await context.client.call(
-            "get_promotion_history",
-            {"categories": list(request.categories), "limit": 8},
-            context.spans,
-        )
-        evidence = await context.client.call(
-            "retrieve_knowledge",
-            {
-                "query": "营销政策 最低SKU毛利率 活动期限 促销补贴预算 组合毛利率",
-                "doc_type": "marketing",
-            },
-            context.spans,
-        )
-        research = {"historical_promotions": history, "policy_evidence": evidence["evidence"]}
-    result = await context.client.call(
-        "optimize_campaign",
-        {"request": request.model_dump(mode="json")},
-        context.spans,
+    research = (
+        context.harness.research
+        if context.harness.variant == "deep_single"
+        else {
+            "historical_promotions": await _campaign_history(context),
+            "policy_evidence": await _campaign_policy(context),
+        }
     )
+    result = await context.call("optimize_campaign", {"request": request.model_dump(mode="json")})
     result["research"] = research
+    result["candidate_directions"] = list(
+        dict.fromkeys(directions or ["hold_regular_price", "limited_clearance"])
+    )
+    result["planning_evidence_ids"] = [
+        *[item["campaign_id"] for item in research["historical_promotions"]["items"]],
+        *[entry["id"] for entry in research["policy_evidence"]],
+    ]
+    if "market_response" in result["candidate_directions"]:
+        quotes = [
+            row["quote"]["source_id"] for row in result.get("evidence", []) if row.get("quote")
+        ]
+        if quotes:
+            result["planning_evidence_ids"].extend(quotes[:5])
+        else:
+            result["candidate_directions"].remove("market_response")
     if "run_id" in result:
         result["decision_run_id"] = result["run_id"]
     if not research["policy_evidence"]:
@@ -269,18 +379,13 @@ async def _review(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict | 
     request = context.intent.campaign
     if request is None or not context.intent.review:
         return "缺少活动复盘条件。", None
-    result = await context.client.call(
-        "replay_campaign",
-        {"request": request.model_dump(mode="json")},
-        context.spans,
-    )
-    evidence = await context.client.call(
+    result = await context.call("replay_campaign", {"request": request.model_dump(mode="json")})
+    evidence = await context.call(
         "retrieve_knowledge",
         {
             "query": "复盘口径 计划与执行 隔离环境 模拟执行",
             "doc_type": "business",
         },
-        context.spans,
     )
     result["evidence"] = evidence["evidence"]
     message = "已对比计划与隔离模拟执行。" if result["status"] == "ok" else "当前没有可复盘的方案。"
@@ -312,8 +417,18 @@ class DemoModel(BaseChatModel):
 
 
 class OperationsAgent:
-    def __init__(self, dsn: str):
+    def __init__(
+        self,
+        dsn: str,
+        *,
+        variant: AgentVariant | None = None,
+        limits: HarnessLimits | None = None,
+    ):
         self.dsn = dsn
+        self.variant = variant or os.getenv("COMMERCEPILOT_AGENT_VARIANT") or "baseline"
+        if self.variant not in AGENT_VARIANTS:
+            raise ValueError("Agent 模式应为 baseline 或 deep_single。")
+        self.limits = limits or HarnessLimits.from_env()
         model = os.getenv("COMMERCEPILOT_MODEL")
         self.mode: Literal["demo", "model"] = "model" if model else "demo"
         if model:
@@ -329,15 +444,21 @@ class OperationsAgent:
                 use_responses_api=False,
             )
         else:
-            chat = DemoModel()
+            chat = HarnessDemoModel() if self.variant == "deep_single" else DemoModel()
         self.chat = chat
-        self.runner = create_agent(
-            model=chat,
-            tools=[_metrics, _promotion, _campaign, _review],
-            context_schema=OperationsContext,
-            system_prompt=PROMPT,
-            checkpointer=False,
-        )
+        tools = [_metrics, _promotion, _campaign, _review]
+        if self.variant == "deep_single":
+            self.runner = deep_runner(
+                chat, [*tools, _research_history, _research_policy], OperationsContext
+            )
+        else:
+            self.runner = create_agent(
+                model=chat,
+                tools=tools,
+                context_schema=OperationsContext,
+                middleware=[pinned_baseline_prompt(PROMPT), HarnessGuard()],
+                checkpointer=False,
+            )
 
     def ask(self, message: str) -> dict:
         return asyncio.run(self.aask(message))
@@ -381,16 +502,39 @@ class OperationsAgent:
         cached_research: dict | None = None,
     ) -> dict:
         started = datetime.now(UTC)
-        context = OperationsContext(client, intent, cached_research=cached_research)
+        run = HarnessRun(self.variant, self.limits)
+        context = OperationsContext(client, intent, run, cached_research=cached_research)
+        inputs = {"messages": [*history, HumanMessage(content=message)]}
+        if self.variant == "deep_single" and intent.tool_name == "plan_campaign":
+            inputs["files"] = skill_files()
         try:
-            reply = await self.runner.ainvoke(
-                {"messages": [*history, HumanMessage(content=message)]},
-                config={"recursion_limit": 4},
-                context=context,
-            )
+            async with asyncio.timeout(self.limits.wall_seconds):
+                reply = await self.runner.ainvoke(
+                    inputs,
+                    config={"recursion_limit": self.limits.model_calls * 10 + 8},
+                    context=context,
+                )
         except ToolFailure:
-            await asyncio.to_thread(self._trace, started, context.spans, client.snapshot_id)
+            await asyncio.to_thread(self._trace, started, context, client.snapshot_id)
             raise
+        except (HarnessStop, TimeoutError, GraphRecursionError) as exc:
+            if isinstance(exc, HarnessStop):
+                code, message = exc.code, str(exc)
+            elif isinstance(exc, TimeoutError):
+                code, message = "HARNESS_TIMEOUT", "本次运行超出时限。"
+            else:
+                code, message = "GRAPH_LIMIT", "本次运行达到图执行步数上限。"
+            run.note("run.blocked", code=code)
+            trace = await asyncio.to_thread(self._trace, started, context, client.snapshot_id)
+            return {
+                "status": "timeout" if isinstance(exc, TimeoutError) else "error",
+                "mode": self.mode,
+                "agent_variant": self.variant,
+                "error_type": code,
+                "message": message,
+                "harness": run.report(),
+                "trace_id": trace["run_id"],
+            }
         tool_result = next(
             (
                 item
@@ -399,13 +543,16 @@ class OperationsAgent:
             ),
             None,
         )
+        trace = await asyncio.to_thread(self._trace, started, context, client.snapshot_id)
         if not tool_result:
             return {
                 "status": "needs_input",
                 "mode": self.mode,
+                "agent_variant": self.variant,
+                "harness": run.report(),
+                "trace_id": trace["run_id"],
                 "message": "本次未取得所需的工具结果，请明确查询对象或使用结构化表单。",
             }
-        trace = await asyncio.to_thread(self._trace, started, context.spans, client.snapshot_id)
         data = {**tool_result.artifact, **trace, "tool_spans": context.spans}
         usage = [
             item.usage_metadata
@@ -415,6 +562,8 @@ class OperationsAgent:
         return {
             "status": data.get("status", "ok"),
             "mode": self.mode,
+            "agent_variant": self.variant,
+            "harness": run.report(),
             "tool": tool_result.name,
             "message": tool_result.content,
             "defaults": list(intent.defaults),
@@ -427,7 +576,14 @@ class OperationsAgent:
             "data": data,
         }
 
-    def _trace(self, started: datetime, spans: list[dict], snapshot_id: str) -> dict:
+    def _trace(self, started: datetime, context: OperationsContext, snapshot_id: str) -> dict:
+        native_events = tuple(
+            (
+                f"harness.{event['event']}",
+                {key: value for key, value in event.items() if key != "event"},
+            )
+            for event in context.harness.events
+        )
         return record_run(
             self.dsn,
             "retail.agent",
@@ -435,6 +591,16 @@ class OperationsAgent:
             {"snapshot_id": snapshot_id, "fixture_version": VERSION},
             tuple(
                 ("tool.completed" if span["status"] == "ok" else "tool.failed", span)
-                for span in spans
+                for span in context.spans
+            )
+            + native_events
+            + (
+                (
+                    "harness.completed",
+                    {
+                        "variant": self.variant,
+                        "subagent_calls": context.harness.report()["subagent_calls"],
+                    },
+                ),
             ),
         )

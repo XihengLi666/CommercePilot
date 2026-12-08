@@ -86,6 +86,20 @@ curl -fsS "$BASE/runs/$RUN/confirm" -H "$AUTH" -H 'Content-Type: application/jso
 
 `GET`、`PATCH` 和 `DELETE /memory/preferences` 管理同一令牌的跨会话偏好，例如 `{"category":"keyboard"}`，删除用 `?key=category`。通过 `COMMERCEPILOT_SUMMARY_TRIGGER_TOKENS` 可调节摘要阈值，默认 1800 个估算 token。隔离实验中可运行 `uv run --locked python -m commercepilot seed-inventory-revision` 启用新的库存样本，再发送 `{"revision":{"refresh_snapshot":true}}` 看报告重新绑定。该命令会改变持久工作流后续读取的活动快照。[M4 学习笔记](docs/learning/06-persistent-revision.md)
 
+## M5 Deep Agents 单 Agent
+
+启动并导入知识索引后，可以用同一问题选择 M4 基线或 M5 Harness。
+
+```bash
+uv run --locked python -m commercepilot ask --agent deep_single \
+  '对比双十一增长均衡利润三种策略，预算50万元，组合毛利至少15%'
+uv run --locked python -m commercepilot harness-compare --trials 3
+```
+
+设置 `COMMERCEPILOT_AGENT_VARIANT=deep_single` 后启动 FastAPI，可在已有的 M4 线程、修订和人工确认路径上使用 M5。默认模式仍为 `baseline`。复杂请求会使用原生待办、按需读取 Promotion Planning Skill、查询历史活动和营销政策、把证据写入任务虚拟文件并回读，然后调用同一个决策引擎。简单查询直接调用业务工具。
+
+结果中的 `harness` 记录模型、工具、MCP 调用、token、技能版本、文件引用和执行限制。默认关闭委托、宿主文件访问和命令执行。模型单价未知时费用标为 `unknown`；提供 `.env.example` 中的输入／输出单价和可选费用上限后，Harness 会按该费率判断是否继续调用。[M5 学习笔记](docs/learning/07-deep-single-harness.md)
+
 ## 验证与停止
 
 ```bash

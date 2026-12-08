@@ -103,7 +103,7 @@ def create_app(dsn: str | None = None) -> FastAPI:
 
     @app.get("/operations/status")
     def status():
-        return {"mode": agent.mode}
+        return {"mode": agent.mode, "agent_variant": agent.variant}
 
     @app.post("/operations/ask")
     async def ask(question: Question):
