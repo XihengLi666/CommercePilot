@@ -1,0 +1,53 @@
+{
+  "synthetic": true,
+  "id": "campaign_golden_v4",
+  "as_of": "2026-10-31",
+  "campaign_start": "2026-11-05",
+  "campaign_days": 7,
+  "scenario_multipliers_bps": {
+    "low": 8000,
+    "base": 10000,
+    "high": 12000
+  },
+  "seasonal_factor_bps": 10000,
+  "elasticity_bps": 20000,
+  "safety_qty": 0,
+  "key_skus": [
+    "LAP-A"
+  ],
+  "max_key_sku_unmet_bps": 500,
+  "products": [
+    {
+      "sku": "LAP-A",
+      "list_price_cents": 500000,
+      "unit_cost_cents": 380000,
+      "available_qty": 65,
+      "base_demand_qty": 50,
+      "competitor_price_cents": 460000
+    },
+    {
+      "sku": "MON-B",
+      "list_price_cents": 100000,
+      "unit_cost_cents": 65000,
+      "available_qty": 300,
+      "base_demand_qty": 80,
+      "competitor_price_cents": 85000
+    },
+    {
+      "sku": "PHO-C",
+      "list_price_cents": 300000,
+      "unit_cost_cents": 240000,
+      "available_qty": 120,
+      "base_demand_qty": 60,
+      "competitor_price_cents": 295000
+    },
+    {
+      "sku": "KEY-D",
+      "list_price_cents": 30000,
+      "unit_cost_cents": 18000,
+      "available_qty": 500,
+      "base_demand_qty": 120,
+      "competitor_price_cents": 27000
+    }
+  ]
+}

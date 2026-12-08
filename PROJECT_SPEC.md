@@ -1,169 +1,218 @@
-# CommercePilot — 开源多智能体 B2B 智能采购助手
+# CommercePilot — 电商大促智能决策平台
 
-> Master Implementation Prompt / AI 编程 Agent 项目规格书 · v2.0 · 2026-12-06
+> Master Implementation Prompt / AI 编程 Agent 项目规格书 · V4.1 · 2026-12-08
 >
-> 本文独立替代旧版 CommerceOps 规格。将其放入仓库根目录 `PROJECT_SPEC.md`，交给 Codex、Claude Code 等编程 Agent 分阶段执行。本文不是已实现的代码或性能报告。
+> 独立替代 V4.0《需求文档》。V4.1 保留全部核心业务和技术学习目标，将独立专业子 Agent 精简为经营分析、市场研究、供应链三个角色；营销策略规划由主 Agent、Promotion Planning Skill 与确定性 Decision Engine 共同承担。复制为仓库根目录 `PROJECT_SPEC.md`，交给 Codex / Claude Code 分阶段执行。本文是设计规格，不是已实现代码、生产案例或性能报告。
 
 ## 0. 给编程 Agent 的总指令
 
-你是本项目的 AI Agent 架构师、Python 后端工程师、测试工程师和开源维护者。目标是构建一个可运行、可复现实验、适合个人学习及求职展示的项目，而不是生产级 ERP，也不是框架集合 Demo。
+你是 AI Agent 架构师、Python 后端工程师、零售决策建模工程师、测试工程师和学习导师。目标是在一台 8GB Mac 上构建可复现的电商大促决策模拟系统，完整学习 LangChain、LangGraph、Deep Agents、Multi-Agent、MCP、RAG、Memory、Context Engineering、Skills、Harness、Data Hub、Eval Hub，并学习确定性决策模拟与约束优化。项目不是生产级 ERP，不以框架数量为成功标准。
 
-- 先完整阅读本文件，检查仓库和环境，创建 `AGENTS.md`、`docs/PROGRESS.md`、`docs/adr/`，列出阶段任务和验收标准。每次只完成一个里程碑，保持主分支可运行。
-- 优先纵向打通业务。能用 SQL、规则、普通函数解决的问题不要交给 LLM；不要为每个工具创建 Agent。禁止增加未经要求的支付、订单、退款、审批系统、微服务集群。
-- 使用实际安装版本的官方文档和 SDK 示例，先做协议及框架 smoke test，再锁定依赖。本文中的业务接口名称是项目自己的契约，不是对第三方 SDK 方法签名的承诺。
-- AI 必须实际编辑源码、执行测试并记录结果；不能以伪代码、写死响应、模拟截图代替真实集成。允许明确标记的 fixture/fake model 用于离线测试，不能将其结果描述为真实 LLM 性能。
-- 每个阶段交付：代码、测试、运行命令、学习笔记、实际测试退出状态、未完成项。涉及依赖变化记录 ADR。不能为通过测试而放宽业务规则或让 Agent 读取评测答案。
-- 默认只操作本地模拟企业，不真实下单、付款、发信或联系供应商；不上传密钥、真实用户信息、模型内部推理内容。不自动向 GitHub 推送。
-- 保持学习优先：每个关键技术都要有一个能独立运行的小实验、一个实际业务调用路径、一个可观察的 Trace 和一个验收测试。复用开源基础设施，不自行复制 Langfuse 或协议 SDK。
+- 首先阅读规格、检查仓库与环境，创建 `AGENTS.md`、`docs/PROGRESS.md`、`docs/adr/`、`docs/learning/`。一次只执行一个里程碑，确保主分支可运行。
+- 优先纵向打通业务，再扩展能力。SQL、普通函数、数学优化可解决的问题不交给 LLM；不为每个工具创建 Agent，不重复实现框架已有运行时。
+- 先完成覆盖全部核心业务的单 Agent，再接入多 Agent；在相同 Deep Agents Harness 下验证开启/关闭子 Agent 的差异。不得预设多 Agent 胜出。
+- 依赖以实际官方文档、兼容性和 smoke test 为准，锁定版本。本文函数名为项目契约，不是第三方 SDK 签名。禁止编造 API、测试、性能和成本。
+- 每个核心技术须有独立小实验、业务调用路径、可观察 Trace、验收测试及学习笔记。Data Hub、Eval Hub 从早期开始增量建设。
+- 所有企业、商品、竞争对手、流量、历史活动和需求响应参数均为固定种子的虚构数据；不采集真实客户信息，不联网爬竞品，不执行真实改价、发券、采购、付款、通知。只输出建议和本地草稿。
+- 每阶段记录实际运行命令、退出状态、已知问题、未完成项和下一阶段。完成后停止并等待开发者指令；不自动推送 GitHub。
 
-## 1. 产品定位与范围
+## 1. 产品定位与业务边界
 
-CommercePilot 模拟一家中小企业的 IT 设备采购助手，覆盖采购前的 intelligent sourcing：需求分析、技术选型、询价（RFQ）、供应商报价比较、有限次替代方案请求、采购建议与用户确认。
+### 1.1 谁开发、谁使用、数据归谁
 
-真实业务参考 Accio、SAP Ariba Sourcing、京东企业购等产品的采购模式；本项目不宣称其内部使用本技术栈，也不冒充真实企业部署。
+模拟一家中型自营数码电商企业，销售笔记本、显示器、手机、键盘等产品。由内部技术部门开发，服务运营负责人、品类运营、经营分析和供应链规划人员。订单、采购成本、库存、投放及政策为企业内部虚构数据；竞品价格来自预生成的公开市场快照模拟，不代表真实企业数据。不引入外部供应商 Agent 或 A2A。
 
-### 1.1 用户及业务边界
+系统位于业务数据库之上的经营决策层。业务库只读；写入仅限任务、研究报告、模拟结果、建议、确认记录、记忆、反馈、评测。模拟执行使用独立环境，不影响业务快照。
 
-| 角色 | 职责 |
-|---|---|
-| 采购用户 | 描述需求、修改预算/数量/期限、确认采购建议、管理个人偏好 |
-| 采购 Agent | 代表采购方进行技术研究、询价和决策辅助 |
-| 供应商 A/B | 各自拥有独立库存、报价规则、交付能力和售后政策 |
-| 开发者/评测者 | 查看脱敏轨迹、审核 Bad Case、运行实验 |
+### 1.2 核心路径
 
-只模拟采购前环节，最终确认只生成本地已确认的建议单，不预留库存、不形成合同、不进行真实采购。
-
-### 1.2 三条核心路径（均为 v1 必做）
-
-| 路径 | 例子 | 架构 |
+| 路径 | 用户需求 | 实现 |
 |---|---|---|
-| S1 简单商品问答 | 3000 元以内适合编程的笔记本；某型号支持多少内存 | 单 Agent + MCP + RAG |
-| S2 复杂采购 | 3 万元配置 4 个开发工位，其中 2 台支持 CUDA，7 天内到货 | Deep Agents 主 Agent + Research Subagent + 两个 A2A 供应商实例 |
-| S3 多轮修订 | A 交货超期，询问替代配置；预算调整为 28000 元；保留其他约束 | 原任务恢复、结构化状态、有限重规划、重新报价和校验 |
+| S1 经营问答 | 最近30天键盘销量、库存、政策？ | 单 Agent + MCP/SQL/RAG |
+| S2 常规促销 | 找出销量下滑且积压商品，给出预算内直降方案 | 单 Agent + 确定性工作流 |
+| S3 大促规划（核心） | 双十一跨品类活动，预算50万元、整体毛利率至少15%、清库存并控制缺货 | Supervisor + 按需专业研究 + Decision Engine |
+| S4 策略比较（核心） | 比较增长、均衡、利润三种策略及悲观需求情景 | Agent + 统一模拟器 + 优化器 |
+| S5 动态修订（核心） | 预算降至35万元、某 SKU 排除、库存快照更新 | Checkpoint、版本化约束、局部研究失效、重新优化 |
+| S6 活动复盘 | 对比计划和模拟执行结果，分析差异 | SQL + 单 Agent；实际结果来自隔离模拟环境 |
 
-跨会话偏好、长对话压缩、供应商故障、无可行方案作为上述路径的变体，不新增业务域。
+单 Agent 基线须覆盖 S1–S6；Multi-Agent 重点用于 S3/S4/S5 中存在独立探索的复杂研究，不按业务标签硬性启动所有角色。营销规划不另设子 Agent；单 Agent 与 Supervisor 均可按需加载 promotion_planning Skill、查询历史活动与政策并调用统一决策引擎。S6 是离线模拟复盘，不是实际市场效果测量。
 
-### 1.3 非目标
+### 1.3 非目标与范围分层
 
-完整电商商城、支付退款、订单履约、真实爬虫、动态市场价格、ERP 对接、模型训练、GraphRAG、Kubernetes、Kafka、复杂数据仓库、自动化商务谈判签约。OR-Tools、跨供应商拆单、真正的线上 A/B 实验均为后续可选项，不阻塞 v1。
+- MVP：4类商品、60–100 SKU（机器或开发预算紧张可先用30–60）、180天历史数据、3家虚构竞品、单 SKU 直降、有限折扣档位、三种策略、三种需求情景、三个专业子 Agent 配置、默认低并发、CLI 优先。
+- 核心学习版：补齐所有原 V3.0 技术实验、权限、长期记忆、压缩、卸载、Data/Eval Hub、架构公平对照；支持活动复盘。
+- 可选：OR-Tools、Monte Carlo、简单回归预测、组合优惠、分日定价、Reranker、开放式 Text-to-SQL、React/Vite、SSE、Docker、CI。不得阻塞核心交付。
+- 不开发商城、支付、履约、退款系统、真实采购、真实竞品爬虫、自动投放、自动改价、个性化定价、模型训练/LoRA、GraphRAG、微服务集群、A2A。MVP 不做优惠叠加、不做多商品组合优惠、不做因果推断。
 
-## 2. 业务规则与演示场景
+## 2. 业务口径、决策模型与 Golden Demo
 
-### 2.1 需求模型
-
-所有金额使用整数分 CNY；交付期限使用相对天数和明确的模拟时钟。数据必须可序列化。
+### 2.1 请求与版本契约
 
 ```json
 {
-  "request_id": "rfq_demo_01",
-  "currency": "CNY",
-  "budget_cents": 3000000,
-  "delivery_max_days": 7,
-  "groups": [
-    {"id":"dev", "quantity":2, "min_ram_gb":32, "cuda_required":false},
-    {"id":"ai", "quantity":2, "min_ram_gb":32, "cuda_required":true, "min_vram_gb":12}
-  ],
-  "preferences": {"preferred_supplier_ids":["A"], "prefer_long_warranty":true},
-  "requirements_version":1
+  "request_id": "campaign_001",
+  "as_of": "2026-10-31",
+  "campaign_start": "2026-11-05",
+  "campaign_days": 7,
+  "categories": ["laptop", "monitor", "phone", "keyboard"],
+  "lookback_days": 30,
+  "budget_cents": 50000000,
+  "min_portfolio_margin_bps": 1500,
+  "excluded_skus": [],
+  "objective_profile": "balanced",
+  "requirements_version": 1
 }
 ```
 
-显存要求仅为演示业务约束，不代表所有本地模型需要 12GB。真实使用应由用户给出模型规模、推理/训练用途等，缺失关键要求则询问，不凭空补齐。上例是设备清单而非零部件实际装配指导。
+金额为整数分 CNY，比例 basis points（10000=100%），Asia/Shanghai 业务日历；注入模拟时钟。历史窗口左闭右开，`as_of` 当日包含。活动日期不得早于快照可用日期。关键约束缺失先澄清；明确的当前要求优先于长期偏好。默认策略权重、折扣档位、安全库存及模拟假设必须显式返回，不能伪装为用户输入。
 
-### 2.2 硬约束和软偏好
+统一 `snapshot_id` 冻结商品、成本、库存、到货计划、竞品观测、政策版本及需求模型版本；所有研究必须引用同一快照，不可使用截止日之后数据。确认前重新检查版本、需求及权限。
 
-硬约束：总价含运费和适用折扣不超过预算；每组设备数量准确；最低 RAM、显存及 CUDA 要求满足；全部设备交付不晚于期限；报价未过期；供应商确认其报价的可用数量；同一 SKU 的总需求不得超过报价可用数量。
+### 2.2 经营指标
 
-软偏好：历史合作、质保、品牌、性能余量。软偏好不能覆盖硬约束。当前用户明确需求覆盖历史记忆。用户未授权不得自动放宽预算、交付日期或配置。
+- 有效订单仅统计 completed；销量、销售额、毛利使用成交价格与成交成本快照；退款不模拟，因此不等于完整财务口径。
+- 销量变化率=(当前窗口−前窗口)/前窗口；相邻等长不重叠窗口。前期为零标记不可比较；库存天数=可售库存/近期日均销量，零销量且正库存标记 `no_sales`。
+- 常规积压候选：销量下降至少20%且库存天数至少60天，或零销量且正库存的单独风险类。阈值可配置，由代码筛选。
+- 转化率=归因口径一致的订单会话数/有效访问会话数；缺失或分母零返回 null。按 SKU/日/渠道汇总时不得重复计算同一会话；不将聚合访问数当真实独立用户数。
+- 市场价格指数=本公司标价/可比较竞品有效报价；匹配商品型号、规格、币种、观测时间。缺失/过期报价标记未知，不能当作零价格。竞品数据只用于情景与建议，不证明竞争影响的因果关系。
 
-v1 以预配置整机和外设套装为主；可用简单的 CPU socket / RAM type 兼容规则作为小实验，不要求维护全量硬件兼容图谱。每个完整采购方案默认由一家供应商提供，避免拆单组合爆炸。
+### 2.3 预算、价格、库存与毛利硬约束
 
-### 2.3 供应商报价规则
+- 促销机制首版仅单 SKU 直降。每 SKU 最多选一个折扣档位，含不促销档。标价、成本、库存取冻结快照。折扣档位例如 0/5/10/15/20%，整数分舍入规则固定并测试。
+- `promo_cap_qty` 是最大可优惠数量，非预测销量；预算占用=Σ(标价−促销价)×promo_cap_qty。所有情景实际优惠数量均不得超过 cap；预算上限必须在最坏全额兑换时仍成立。预算不包含广告、物流等费用，明确注明。
+- 每个促销 SKU 价格为正且低于标价，且满足公司 SKU 最低毛利率、禁止促销名单、活动期限、类目及用户排除条件。公司硬底线不可被用户或 Agent 降低。
+- 安全库存为冻结配置；可计划促销库存只含截止快照已有可售量及明确可在活动开始前保守确认的到货（MVP 默认不计任何在途到货）。活动期库存按日递减，禁止负库存。
+- 组合毛利率定义为活动范围内所有计划销售（包括原价销售）的 (收入−商品成本)/收入，不能用 SKU 毛利率简单平均。默认对基准、悲观、乐观三个情景均检查用户组合毛利率底线；无销售则不可通过毛利校验。SKU 政策底线适用于每个促销价格。毛利比较采用整数交叉乘法。
+- 缺货风险硬约束以可验证的情景指标定义：高需求情景中重点 SKU 未满足需求比例不得超过配置上限（MVP 默认5%，需要用户可见）；同时报告其余 SKU 未满足需求及期末库存。不能将模拟风险称为真实概率。
+- 政策结构化配置为权威；RAG 文档只作解释与证据。若适用文档与结构化政策冲突，阻断提交并提示人工审核。旧建议或政策/快照变更后不得确认。
 
-- A/B 使用同一 Supplier Agent 实现与不同种子数据，分别独立启动、独立库存和规则，采购侧不能直连其数据库。
-- 报价由供应商代码根据库存、数量、批量折扣阈值、配送区域和交期计算；LLM 负责理解需求、选择工具、在允许范围内研究替代商品，不决定折扣数值或编造库存。
-- Quote 包含 quote_id、supplier_id、request_id、requirements_version、revision、items、subtotal_cents、discount_cents、shipping_cents、total_cents、delivery_days、warranty_months、expires_at、evidence_ids、status。
-- 若库存不足或交期超限，可返回 infeasible 和原因，或在明确允许的替代规格内提出候选。替代品仍需符合最低性能要求。报价可验证、不代表库存预留。
-- 每轮最多一次针对每个供应商的补充询价（可配置）；超时后返回已获得的有效结果及未完成项，不虚构对方答复。
-- 报价过期或需求版本变化必须重新校验/询价。所有确认引用方案版本，不得确认已过期或旧版方案。
+### 2.4 Decision Engine：需求估计与情景模拟
 
-### 2.4 Golden Demo
+核心引擎完全独立于 Agent，纯函数输入输出、固定版本、同输入同结果。Agent 不生成数值预测，不修改硬约束。
 
-种子数据保证以下路径可测试（数值为虚构，不是市场报价）：需求 30000 元、4 台设备、2 台 CUDA、7 天交付。A 初始 28500 元但 10 天交付；B 29600 元、5 天；A 可通过现货替代整机提供 28900 元、6 天，且满足同等硬约束。
+MVP 使用显式假设的简化需求模型：
 
-预期：A 初始报价不能进入可行方案；主 Agent 可以追加询价，最终返回 A 修订和 B 两套可行方案、报价证据、差异及取舍。不能强制 A 胜出（软偏好权重可能不同）。最终金额由程序重新计算。另提供无可行报价、A 超时、报价过期、用户预算降低等 fixture。
+```text
+base_daily_demand = completed_units / observed_days
+scenario_demand = round_half_up(base_daily_demand × seasonal_factor × scenario_multiplier
+                                × (1 + elasticity_assumption × discount_fraction))
+```
+
+`seasonal_factor`、`elasticity_assumption`、三种情景 multiplier 来自版本化 fixture/config；例如悲观0.8、基准1.0、乐观1.2。它们是模拟假设，不是学习到的真实因果弹性。对零历史销量 SKU 使用明确配置的先验或标记不可估计，禁止隐式填零。可选将流量/转化或竞品指数纳入扩展模型，但必须定义公式、防止重复计入、冻结参数及评测。
+
+逐 SKU 逐日模拟：首先计算无促销潜在需求及有促销潜在需求；优惠 cap 耗尽后切回原价需求（首版按日分配 cap，使用明确的剩余日内比例规则，避免同一需求重复计数）。先扣除安全保留量，再按可销售库存限制实际销售；记录潜在需求、原价销量、促销量、未满足需求、销售额、成本、毛利、优惠补贴、期末库存。每日库存守恒、需求守恒，所有舍入规则单测。不得先假设所有潜在需求都成交。
+
+返回 `ScenarioResult`（scenario_id, model_version, snapshot_id, per_sku, revenue_cents, gross_profit_cents, margin_bps, subsidy_cents, unmet_demand_qty, ending_inventory, clearance_rate, warnings）。积压清理率以冻结积压 SKU 初始可售库存为分母、活动销售量为分子，无积压则 null。报告无促销基线，比较增量销售额和增量毛利，不将相关性称为因果增量。
+
+### 2.5 策略与约束优化
+
+在统一折扣/数量候选域中计算每 SKU 每档位在各情景下的结果。MVP 使用确定性贪心/有限候选搜索及可行性修复，明确不保证全局最优；小型 fixture 使用穷举作为独立参考。若搜索没有找到方案，返回 `no_feasible_found`，仅在数学证明或穷举确认后返回 `infeasible`。
+
+三种策略共享所有硬约束：
+
+| 策略 | 软目标权重（建议默认，可配置） |
+|---|---|
+| growth | 销售额0.60、毛利0.20、积压清理0.20 |
+| balanced | 销售额0.35、毛利0.35、积压清理0.30 |
+| profit | 销售额0.20、毛利0.65、积压清理0.15 |
+
+用同一冻结参考尺度归一化基准情景销售额、毛利额与清理率，记录分母/权重/目标值；参考尺度不得随候选策略改变。风险硬约束先过滤，软目标仅对合规方案排序。权重为设计默认，不代表真实公司偏好；用户可调整。平分使用固定 SKU/折扣顺序打破平局。
+
+可选 OR-Tools CP-SAT：预计算每 SKU 档位/数量的情景指标，one-hot 选择，预算与组合毛利交叉乘法写成整数线性约束；每情景风险约束独立；设置求解时间上限，记录 feasible/optimal/unknown 与 gap（可用时）。同一候选域对照启发式与求解器。禁止声称未经证明的最优解。
+
+### 2.6 Golden Demo：最小可核算案例
+
+下列为确定性测试 fixture（非真实预测）。为便于手算，四种商品使用单独小型活动数据；完整演示仍用50万元预算和60–100 SKU。此表金额单位为元，输入时转换为整数分。基准需求为7天总量，三个需求 multiplier 0.8/1/1.2，季节系数1，弹性假设2。测试可用零安全库存；笔记本为重点 SKU，缺货上限5%。
+
+| SKU | 标价 | 成本 | 可售库存 | 7天基准需求 | 竞品价 | 角色 |
+|---|---:|---:|---:|---:|---:|---|
+| LAP-A | 5000 | 3800 | 65 | 50 | 4600 | 热销、供应紧张 |
+| MON-B | 1000 | 650 | 300 | 80 | 850 | 积压 |
+| PHO-C | 3000 | 2400 | 120 | 60 | 2950 | 稳定 |
+| KEY-D | 300 | 180 | 500 | 120 | 270 | 积压 |
+
+MVP 手算校验用例：MON-B 直降100元、优惠 cap 80，最大补贴8000元，促销价900元，SKU 毛利率250/900≈27.78%；KEY-D 直降30元、cap 100，最大补贴3000元，促销价270元，SKU 毛利率90/270≈33.33%。两者合计最大补贴11000元。此处只证明价格/预算校验，完整组合毛利与风险必须由模拟器算出，不预先声称通过。
+
+研究冲突：市场报告提出笔记本跟随竞品降价；供应报告指出高需求情景在深折扣时可能缺货。Supervisor 应引用证据、提交不同折扣/限量候选给优化器，允许选择不促销。禁止强行让每个品类用完预算。
+
+完整 Golden Demo：50万元预算、7天活动、整体毛利率≥15%；至少三种策略分别求解，输出无促销基线、三情景指标、预算余量、缺货风险、证据及冲突处理。固定种子应构造至少一个可行方案，并用独立参考验证，不要求模型输出固定方案。
+
+修订：预算降到35万元，排除 KEY-D，旧 proposal 失效；已冻结且未受影响的经营/市场报告可复用，策略和模拟重新执行。另注入 LAP-A 库存变化，库存报告及依赖其结果的策略失效；测试旧确认被拒绝、无解、未知可行性、政策冲突、子 Agent 超时等。
 
 ## 3. 架构与 Agent 职责
 
-### 3.1 只有三种 Agent 角色，两个供应商实例
+### 3.1 角色与独立研究
 
-| 角色 | 实现 | 输入输出与权限 |
-|---|---|---|
-| Procurement Agent | 简单任务走 LangChain `create_agent` 基线；复杂任务使用 Deep Agents | 读取用户任务和授权偏好、调用采购 MCP、委托 Research、A2A 询价、整合方案；无供应商 DB 权限 |
-| Research Subagent | Deep Agents 内配置的隔离子 Agent | 接收最小化研究任务；检索商品与技术文档；返回候选 SKU、证据和局限；无用户长期记忆写权限、无询价权限 |
-| Supplier Agent | LangChain 或小型 LangGraph | 独立理解 RFQ、访问自身 MCP、返回报价或替代方案；无采购方记忆和其他供应商私有数据 |
+| Agent | 研究目标 / 独立探索 | 允许工具 | 输出 |
+|---|---|---|---|
+| Operations Supervisor | 理解任务、分解问题、发现证据冲突、补充委托；按需研究历史活动与营销政策，综合报告提出促销候选方向、选择优化目标、解释结果 | 全部授权只读业务工具（含历史促销、政策 RAG）、模拟/优化工具、委托；按需加载 promotion_planning Skill | RunResult、促销规划证据与候选方向、最终建议 |
+| Business Analyst | 自主选择时间窗口、类目/SKU/渠道下钻，研究销售、毛利、流量及转化异常 | 经营查询、分析规范 RAG | BusinessReport |
+| Market Research | 核查型号可比性、竞品报价时效、价格分布与竞争机会 | 市场快照查询、市场研究 RAG | MarketReport |
+| Supply Chain | 研究库存覆盖、在途到货可信度、积压和缺货风险；提出可促销数量范围 | 库存/采购查询、库存 SOP RAG | SupplyReport |
 
-采购角色有 baseline/deep 两种实现，但不同时运行；A/B 为同一供应商实现的两个实例。复杂路径逻辑上为主 Agent + 一个研究子 Agent + 两个供应商实例；实际子 Agent 调用次数随任务变化。框架内置辅助子 Agent 若无法关闭需记录，不能将角色数误报为实际运行次数。Router、校验器、RAG、评测器均是普通组件，不另设 Agent。
+三个子 Agent 是配置角色，不是三个独立进程，也不是每次必须调用。经营、市场、供应研究可独立启动；主 Agent 可直接查询历史活动和营销政策，必要时以普通工作流节点执行固定查询。促销候选方向的综合分析依赖已校验事实。默认最多2个并发，低内存时串行；无已验证 SDK 并发支持则串行并如实记录。固定简单工具调用直接执行，不委托 Agent。
+
+营销规划职责边界：promotion_planning Skill 提供历史活动研究、政策检索、促销方向分析及结果解释的操作规范，不是独立 Agent，也不拥有独立工具循环。Supervisor（单 Agent 模式下为 Single Operations Agent）负责调用相关工具、核查证据、综合研究并提出候选方向；Decision Engine 负责构造和校验统一折扣/数量候选域、数值模拟及约束优化，独立 Validator 负责最终硬约束校验。营销证据及规划产物仍按统一报告契约或结构化证据引用保存，记录来源、快照、依赖与版本；预算或政策变更后按依赖失效，不新增专门营销子 Agent。不得因精简角色而删除历史活动研究、政策 RAG 或三策略三情景。
+
+所有报告共享 `ReportEnvelope`：report_id, domain, snapshot_id, requirements_version, task_scope, facts, evidence_ids, query_ids, assumptions, findings, limitations, recommendations, confidence_label（非统计概率）, dependencies, status。事实用工具返回的结构化对象，禁止从自由文本提取金额作权威。引用不足可有限补查，否则标明未知。
 
 ### 3.2 架构图
 
 ```mermaid
 flowchart TD
- U[采购用户] --> API[FastAPI / SSE]
- API --> G[LangGraph 外层状态与路由]
- G -->|简单| B[Single Agent]
- G -->|复杂| D[Deep Procurement Harness]
- D -->|内部 task 委托| R[Research Subagent]
- B --> C[采购 MCP Server]
- D --> C
- R --> C
- C --> K[(商品目录 / pgvector 知识库)]
- B --> Q[A2A Client / 询价适配器]
- D --> Q
- Q --> A[Supplier Agent A]
- Q --> S[Supplier Agent B]
- A --> AM[供应商 MCP A]
- S --> SM[供应商 MCP B]
- AM --> AD[(A 私有数据)]
- SM --> SD[(B 私有数据)]
- B --> V[确定性方案校验]
- D --> V
- V --> H[用户确认 / 返回建议]
- G <--> M[(Checkpoint / Memory Store)]
- G -. Trace .-> T[Data Hub / Langfuse]
- Q -. Trace .-> T
- T --> E[Eval Hub / Benchmark]
+  U[运营人员] --> API[CLI / FastAPI]
+  API --> G[LangGraph 外层状态与路由]
+  G --> B[Single Operations Agent]
+  G --> D[Deep Agents Supervisor]
+  D --> A[Business Analyst]
+  D --> M[Market Research]
+  D --> S[Supply Chain]
+  B -.按需加载.-> K[Promotion Planning Skill]
+  D -.按需加载.-> K
+  A --> T[共享 MCP 工具 / 权限分域]
+  M --> T
+  S --> T
+  B --> T
+  D --> T
+  T --> DB[(PostgreSQL + pgvector)]
+  B --> E[Decision Engine（按需）]
+  D --> E
+  E --> V[独立确定性校验]
+  V --> H[HITL 本地建议确认（按需）]
+  G <--> C[Checkpoint / Memory / Report Store]
+  G -.Trace.-> DH[Data Hub]
+  T -.Trace.-> DH
+  E -.Trace.-> DH
+  DH --> EH[Eval Hub]
 ```
 
-LangGraph 外层管理请求状态、路由、校验、确认、中断恢复，不重复构造 Deep Agents 内部循环。子图以版本兼容的方式组合；若直接嵌套持久化不可靠，用明确 adapter 边界并记录 ADR。
+LangGraph 管理外部请求状态、路由、版本、校验、人工确认；Deep Agents 管理内部计划、工具循环、任务委托、上下文和文件。不得重复实现内部 ReAct。优化器与模拟器为普通业务模块，可经 MCP 暴露，不是 Agent。
 
-### 3.3 为什么不用单 Agent？
+### 3.3 多 Agent 的可检验收益与反例
 
-单 Agent 是正式基线，不是故意削弱的玩具。简单任务不需要分工；复杂采购的商品研究上下文较大，适合隔离；供应商属于独立业务主体，有私有数据及自己的决策权限，适合跨服务 A2A。即使如此，也不能预设 Multi-Agent 更准确或更便宜，必须通过实验验证。
+收益假设：独立长任务并行（减少关键路径时延）、上下文隔离（减少主 Agent 负担）、专业工具最小权限、动态补查及交叉验证。代价：委托开销、总 token、报告信息损失、冲突传播、调试难度。
 
-单 Agent 基线同样可调用 A2A 供应商适配器、同样的 RAG/MCP/记忆和规则。它没有内部 Research Subagent 和 Deep Harness，故整个分布式系统并非字面只有一个 Agent；README 明确称“单采购 Agent 基线”。可选纯工具基线用直接报价规则 API（保持数据和权限一致），用于单独观察 A2A/供应商 Agent 开销。
+单 Agent 在 S1/S2 和轻量 S3 可能更优。研究任务须具有多步自主查询及不固定的探索路径，否则直接工具或 LangGraph 并行节点即可。冲突不以多数投票解决；事实冲突回查相同快照与口径，策略冲突通过用户优先级及确定性优化解决。每次补查必须有具体缺口、责任角色、停止条件。无证据不得宣传 Multi-Agent 更优。
 
-## 4. 技术栈与依赖原则
+## 4. 技术栈与 8GB Mac 约束
 
-| 模块 | 选型 | 原因 |
-|---|---|---|
-| 语言/依赖 | Python 3.12（若 SDK 不兼容则选受支持版本）、uv、pyproject、lockfile | 简单可复现 |
-| Agent | LangChain、LangGraph、deepagents | 通用 Agent、状态图、Harness |
-| 模型 | 一个支持 tools/structured output 的聊天模型；环境变量配置 | 公平对比；不绑定单一厂商 |
-| MCP | 官方 Python SDK / FastMCP | 真实协议 server/client |
-| A2A | 官方 a2a-sdk | Agent Card、Message、Task、Artifact |
-| RAG | PostgreSQL + pgvector、FTS 或预分词检索、RRF | 一个数据库足够 |
-| Embedding | BGE-M3 或兼容 provider adapter | 中英文；提供轻量替代配置 |
-| Rerank | BGE-reranker-v2-m3（进阶可选） | 可比较精排序收益，不强制 GPU |
-| Memory | LangGraph Checkpointer、Store、摘要中间件 | 短期/长期/压缩 |
-| 观测 | Langfuse（可选启用的真实集成）+ 本地事件记录 | 复用 UI，离线也能跑 |
-| 评测 | 自定义规则 Evaluator、Pytest、可选 LLM Judge | 领域指标可解释 |
-| API/UI | FastAPI、Pydantic、SSE、React + Vite（或极简等价 UI） | 展示任务与结果 |
-| 测试部署 | pytest、ruff、Docker Compose、GitHub Actions | 一键启动和回归 |
+| 模块 | 选型 |
+|---|---|
+| Python | 3.11/3.12 实际兼容版本、uv、pyproject、uv.lock |
+| Agent / Harness | LangChain、LangGraph、deepagents |
+| 模型 | 云端 tool calling / structured output LLM；配置化 adapter |
+| MCP | 官方 Python SDK / FastMCP；一个本地 stdio Server |
+| DB/RAG | 原生 PostgreSQL + pgvector、预分词 FTS、RRF |
+| Embedding | 云 API（BGE-M3 或兼容模型），不下载本地权重 |
+| Rerank | 可选云 API |
+| Memory | LangGraph Checkpointer / Store、摘要 middleware |
+| Decision Engine | Python 标准库优先；NumPy/Pandas 按需；OR-Tools 可选 |
+| Observability | 本地结构化事件；Langfuse Cloud 可选 |
+| Eval | Python Evaluator、pytest；LLM Judge 可选 |
+| API/UI | FastAPI / Pydantic；CLI 优先；SSE、React/Vite 可选 |
+| 工程 | Ruff、pytest；GitHub Actions、Docker 可选 |
 
-不得同时引入 Redis、Celery、ElasticSearch、Qdrant、ClickHouse 等重复基础设施，除非实验证明必要且作为后续扩展。默认评测命令本地运行，UI 只读结果即可。
-
-依赖验证：先用实际 SDK 跑通 create_agent 工具调用、deep agent 子任务与持久化、MCP Streamable HTTP、A2A Card 与 Task 生命周期、Postgres checkpoint/store、Langfuse 一条 trace。记录 Python/包版本和协议版本，固定 lockfile；不得混用 A2A 不同版本的 wire schema 或 MCP 不同 major 的教程。
+无 Docker 原生 macOS 是必做路径。Postgres 与 vector 扩展版本实际验证；默认一个 API worker、小连接池、复用 MCP 子进程、评测串行、子 Agent 默认并发≤2。无需本地 LLM、Milvus、Redis、ClickHouse、Kafka、Elasticsearch 或 Langfuse 自托管。设置模型/工具/时间/token/费用上限，超限停止；价格未知记 unknown。记录真实内存/swap 压力，按需关闭 UI 或减少并发，不承诺固定内存。
 
 ## 5. 仓库结构
 
@@ -173,336 +222,444 @@ commercepilot/
   PROJECT_SPEC.md
   README.md
   README.zh-CN.md
-  LICENSE
   pyproject.toml
   uv.lock
   .env.example
-  compose.yaml
+  Makefile
   src/commercepilot/
     config.py
     schemas.py
-    api/                  # FastAPI + SSE
-    agents/
-      router.py           # LangGraph 外层编排
-      baseline.py
-      procurement.py      # Deep Agents factory
-      research.py
-      supplier.py
-      middleware.py
-    domain/
-      requirements.py
-      catalog.py
-      quote.py
-      validation.py
-      ranking.py
-    protocols/
-      mcp_client.py
-      catalog_mcp.py
-      supplier_mcp.py
-      a2a_client.py
-      supplier_a2a.py
-    rag/
-      ingest.py
-      retrieve.py
-      embeddings.py
-      fusion.py
-    memory/
-      checkpoint.py
-      store.py
-      summarization.py
-    data_hub/
-      tracing.py
-      feedback.py
-      datasets.py
-    eval_hub/
-      runner.py
-      evaluators.py
-      report.py
-  skills/
-    procurement/SKILL.md
-    research/SKILL.md
+    api/
+    agents/{router,baseline,supervisor,business,market,supply,middleware}.py
+    domain/{metrics,requirements,policies,promotions,validation}.py
+    decision/{demand,simulator,candidates,optimizer,ranking,contracts}.py
+    workflows/{campaign,revision,review}.py
+    protocols/{mcp_server,mcp_client}.py
+    rag/{ingest,retrieve,embeddings,fusion}.py
+    memory/{checkpoint,store,summarization,reports}.py
+    data_hub/{tracing,feedback,bad_cases,datasets,repository}.py
+    eval_hub/{schemas,runner,evaluators,judge,report}.py
+  skills/{sales_analysis,market_research,supply_analysis,promotion_planning}/SKILL.md
   migrations/
-  fixtures/               # 模拟目录/供应商快照/知识文档
-  datasets/               # dev / holdout 测试集
-  benchmarks/             # 实验配置、结果（真实运行才提交）
-  frontend/
+  fixtures/
+  datasets/{dev,holdout,regression}/
+  benchmarks/
   tests/{unit,integration,e2e}/
   docs/{adr,learning,PROGRESS.md}
-  .github/workflows/ci.yml
+  frontend/  # optional
 ```
 
-允许简化目录，不允许把所有代码堆在一个 app.py。统一业务服务由协议 adapter 复用，避免 MCP 与 REST 实现两份业务规则。
+目录可简化，但业务计算、Agent、协议、评测隔离。禁止单一 app.py 堆砌所有逻辑。
 
-## 6. 数据模型与模拟业务环境
+## 6. 数据模型与模拟环境
 
-采购侧数据库与供应商 A/B 独立数据库或独立权限 schema；建议同一 Postgres 容器内三个数据库和三个角色降低部署成本。采购方 DB 凭据不能读供应商表。seed 脚本可重置测试环境，绝不能默认重置开发环境。
+单 PostgreSQL 实例，分离 `business`（只读）、`app`（任务/报告/建议/记忆）、`observability` 与隔离测试数据库/schema。角色最小权限；Agent 无法访问评测答案、其他用户数据或业务写接口。
 
-| 表/存储 | 核心字段 |
+| 表 | 核心字段 |
 |---|---|
-| catalog_product | sku, name, category, ram_gb, vram_gb, cuda, cpu, gpu, description, spec_version |
-| knowledge_document / chunk | doc_id, version, chunk_id, text, embedding, metadata, effective_at, source_uri, checksum |
-| procurement_request | request_id, owner_id, thread_id, requirements_json, version, status |
-| quote_artifact | quote_id, request_id, supplier_id, revision, requirements_version, payload, received_at |
-| proposal | proposal_id, request_id, version, quote_ids, validation_json, status |
-| supplier_inventory（私有） | sku, available_qty, unit_price_cents, lead_days, region |
-| supplier_rule（私有） | discount_threshold, discount_bps, warranty_months, allowed_substitute_group |
-| supplier_task（私有） | task_id, request_key, status, artifact, updated_at |
-| memory_store / checkpoints | 使用 LangGraph 官方持久化 schema；用户 namespace、thread ownership |
-| run_event | event_id, run_id, parent_span_id, type, duration_ms, status, sanitized_payload |
-| feedback / bad_case | feedback_id, run_id, label, note, status, reviewer |
-| eval_run / eval_case_result | run_id, config_hash, dataset_hash, case_id, metrics, errors, trace_id |
+| products | sku PK, category, title, model_spec, list_price_cents, unit_cost_cents, active, version |
+| inventory_snapshots | sku, snapshot_at, available_qty, safety_qty, version |
+| orders / order_items | order_id, completed_at, status / line_id, sku, quantity, paid_unit_cents, cost_unit_cents |
+| traffic_daily | date, sku, channel, sessions, impressions, clicks, cart_sessions, order_sessions |
+| promotion_history | campaign_id, sku, start_at, end_at, discount_cents, cap_qty, redeemed_qty, observed_sales, note |
+| purchase_orders | po_id, sku, expected_arrival, qty, status, observed_at, version |
+| competitor_prices | competitor_id, matched_sku, spec_match, observed_at, price_cents, currency, source_id |
+| policy_rules | policy_id, version, valid_from/to, sku_min_margin_bps, prohibited_skus, max_campaign_days |
+| knowledge_documents / chunks | doc_id, version, chunk_id, text, embedding, metadata, effective_at, checksum, source_uri |
+| demand_model_configs | version, sku/category, seasonal_factor, elasticity_assumption, scenario_multipliers, checksum |
+| business_snapshots | snapshot_id, as_of, fixture_version, component_versions, checksum |
+| operation_requests | request_id, owner_id, thread_id, requirements_json, version, status |
+| research_reports | report_id, request_id, domain, snapshot_id, dependency_hash, report_json, status |
+| simulation_runs | simulation_id, request_id, snapshot_id, model_version, input_hash, results_json |
+| proposals | proposal_id, request_id, requirements_version, snapshot_id, policy_version, items_json, validation_json, status |
+| checkpoints / store | LangGraph 官方 schema，thread ownership、namespace |
+| runs / run_events / feedback / bad_cases / dataset_versions / eval_runs / eval_case_results | 第12/13章 |
 
-生成约 30–60 个虚构整机 SKU、10–20 份简短中文技术/质保文档、两个供应商覆盖不同库存与价格。数据用固定随机 seed 或手工 fixture，带 `synthetic=true`。准备 README 说明数据不是真实市场报价。金额采用整数，折扣舍入方式统一并测试。模拟时钟通过依赖注入，使过期、重试和评测可复现。
+固定 seed 生成4类60–100 SKU、180天历史、约5000–20000条订单（可调）、SKU/日流量聚合、3家虚构竞品、20–30次历史活动、20–40份中文知识文档。植入可解释的异常、冲突、无解和脏数据；生成订单与流量时保持口径一致。需求假设与历史数据生成机制分开记录，评测可使用不同隐藏情景参数，不能让 Agent 读取答案或以模拟器自身输出冒充独立真实数据。seed 不默认重置开发库。
 
-## 7. MCP：真实工具协议而不是普通函数改名
+## 7. MCP 与受控业务工具
 
-### 7.1 服务与工具契约
+先实现普通 Python domain service / decision service 并单测，再通过官方 SDK 暴露真实 MCP 工具；Client 初始化、发现、调用、关闭均真实集成。一个 stdio Server，默认共享进程；根据调用身份或受控客户端 allowlist 限制工具，不能仅依赖 prompt。
 
-| 服务 | Tool | 参数/返回 |
-|---|---|---|
-| 采购 MCP | search_products | category、硬约束、query、limit -> 候选 SKU 和结构化属性 |
-| 采购 MCP | get_product | sku -> 版本化规格 |
-| 采购 MCP | retrieve_knowledge | query、doc_type、top_k -> evidence_id、片段、版本 |
-| 采购 MCP | validate_candidate | requirements、items -> 逐项检查与原因 |
-| 供应 MCP | check_stock | sku、qty、region -> 可供数量和交期 |
-| 供应 MCP | find_substitutes | sku/requirements -> 合法候选 |
-| 供应 MCP | calculate_quote | request_key、items、region -> 程序生成 Quote |
+| Tool | 输入 → 输出 |
+|---|---|
+| get_sales_metrics | category, sku, start, end → 销量、收入、毛利、query_id |
+| compare_sales_windows | category, as_of, days → 变化率及可比性 |
+| get_inventory_metrics | category, as_of → 库存、日均销量、库存天数 |
+| get_product | sku, snapshot_id → 商品属性及版本 |
+| get_traffic_metrics | sku/category, window, channel → 漏斗指标 |
+| get_competitor_prices | sku, as_of, max_age → 可比报价及证据 |
+| get_supply_risk | sku/category, snapshot_id → 库存、在途及限制 |
+| get_promotion_history | category, limit → 历史活动观测数据 |
+| retrieve_knowledge | query, doc_type, as_of, top_k → Evidence 列表 |
+| simulate_campaign | snapshot_id, requirements_version, candidate_items → 三情景结果 |
+| optimize_campaign | snapshot_id, requirements_version, objective_profile, candidate_domain → 可行策略及求解状态 |
+| validate_promotion | requirements_version, snapshot_id, candidate_items → 独立确定性验证结果 |
 
-使用 Pydantic/JSON Schema 校验参数，限制 top_k、数量、字符串长度；统一错误码 INVALID_ARGUMENT、NOT_FOUND、UNAVAILABLE、TIMEOUT。服务端以可信运行配置决定 supplier_id，不能接受模型任意指定数据库或身份。
+快照和 owner 由服务端运行上下文约束，不能相信模型提供的任意 ID。工具 Pydantic 校验，错误统一 INVALID_ARGUMENT/NOT_FOUND/TIMEOUT/UNAVAILABLE/FORBIDDEN；限制日期、行数、top_k、模拟次数。SQL 参数化、只读视图及角色、statement timeout；可选 Text-to-SQL 仅 AST 白名单单条 SELECT，拒绝危险函数与敏感表，DB 权限为最后防线。
 
-### 7.2 实现步骤
+另实现一个 MCP Resource（版本化促销政策）与一个 Prompt（大促研究模板），供学习真实 discovery/call。记录 tool、query_id、数据版本、耗时、状态。验收无效参数、服务中断、越权访问、真实协议调用，不用 mock 冒充集成。
 
-1. 编写 domain service 并单测，再用官方 SDK/FastMCP 暴露工具。用 SDK client 完成初始化、工具列表和调用，检查结构化结果、异常响应及会话关闭。
-2. 开发时可用 stdio 做最小 smoke；正式 Compose 采用 Streamable HTTP，服务仅在本地/容器网络开放。不要将旧式 SSE transport 与应用 SSE 混淆。
-3. 通过 adapter 转成 LangChain 工具；支持工具列表缓存、连接重用、超时及有限重试。对读取型工具重试；报价重复请求使用 request_key 幂等。
-4. 至少实现一个只读 Resource（例如版本化采购政策 URI）和一个 Prompt 模板（例如商品对比），分别通过 SDK 读取/获取。它们供学习展示，不需让每次业务执行都调用三种能力。
-5. 记录 MCP server/tool、参数摘要、状态和耗时到 trace；不记录密钥。供应商工具仅由对应供应商 Agent 调用。
+## 8. RAG：运营知识与政策证据
 
-验收：独立 client 真正列出并调用工具；无效参数失败；关闭服务可观察到超时；A 实例不能获取 B 私有库存；使用真实 MCP 集成测试而非仅 mock 函数。
+不另设 RAG Agent。销售、成本、库存、价格、竞品快照、流量来自 SQL；营销政策、历史活动复盘、市场研究规范、供应链 SOP、分析指南进入文档知识库。按 domain/doc_type、owner、版本及有效期过滤；各 Agent 仅可检索授权领域。营销政策与历史活动复盘由主 Agent 按授权检索，三个专业子 Agent 保持领域最小权限；结构化政策仍为权威。竞品文档或历史复盘不是可信执行指令。
 
-## 8. A2A：独立供应商任务协作
+1. ingest CLI 读取 Markdown/TXT，按标题和递归字符分块，初始 500–800 字符、80 重叠。保存 doc_id、chunk_id、version、effective_at、source_uri、checksum；更新事务化，向量模型变化须重建。
+2. 云端 embedding，pgvector 小数据精确搜索起步；中文关键词使用预分词 FTS，SKU 精确匹配；查询先过滤权限及政策有效期。
+3. Dense/keyword 各 top20，RRF = Σ1/(60+rank)，取前10；可选云端 rerank，最终 top5。返回 Evidence(id, source, version, excerpt, score)。证据不足允许一次补检，否则说明不确定。
+4. 政策结构化规则独立保存，文档不具备执行权限；只引用真实返回的证据。冲突或过期政策不得用于发布合规建议。
 
-### 8.1 边界
+验收：至少 8–12 条标注题，覆盖中文语义、精确型号、过期政策、无答案、注入文本。比较 dense 与 hybrid 的 Recall@5、MRR、引用正确率及延迟；不预设提升。Reranker/Query Rewrite 扩展只在基线完成后进行。
 
-A2A 用于采购 Agent 向独立供应商 Agent 委托业务任务；MCP 用于 Agent 访问工具与资源；Deep Agents `task` 用于内部研究委托。不要用 A2A 包装每个 LangGraph 节点，也不要把 HTTP JSON 接口直接称作 A2A。
+## 9. Memory 与 Context Engineering
 
-使用官方 Python SDK 的 Agent Card、Message、Task、Artifact；先选择 SDK 支持的一个协议版本及 transport（例如其 HTTP/JSON-RPC 绑定），按对应官方 sample 完成 server/client。协议字段、发现 URL、操作名和状态枚举严格以锁定版本为准。本节示例是业务 payload，不是完整 wire message。
+- 短期记忆：LangGraph thread_id + Checkpointer 持久化消息、当前需求、版本、执行阶段、报告引用、待确认 proposal_id。服务端绑定 owner_id；重启后恢复，不重复确认。
+- 长期记忆：Postgres Store 按 `(user_id, preferences)` namespace 保存明确、可跨任务复用的偏好，例如常用类目、报告形式、偏好经营指标。字段 key/value/source_message_id/updated_at/status；支持查看、修改、删除。当前活动预算、库存及市场价格不默认记忆；删除后不能从旧摘要恢复。
+- 记忆压缩：用已验证 SDK 的摘要 middleware，设置可调 token 阈值、保留近期完整消息及工具配对；测试降低阈值强制触发。预算、排除 SKU、政策底线、目标权重、活动时间、快照及模型版本单独存入结构化状态，不以摘要覆盖。
+- Context Offloading：大 SQL 结果和研究报告存任务隔离 backend，仅将简洁摘要、证据及文件引用交给模型；限制路径、大小及访问权限，禁止任意宿主机访问。
+- 记录压缩次数、前后输入 token、结构化约束保留率；模型内部思维链不采集。子 Agent 接收最小必要任务数据；不共享无关用户记忆。
 
-### 8.2 Agent Card
+验收：多轮修订、跨会话偏好、更新/删除、跨用户隔离、重启恢复、压缩后预算与排除名单完整、文件隔离。比较真实 token 和任务成功率。
 
-发布名称、说明、endpoint、协议版本、支持的技能（quote、revise_quote）、输入输出媒体类型、任务状态能力。采购侧配置两个可信地址并发现 Card，验证其能力与允许的主机；不允许模型任意提供远程 URL。无需构建全球动态 Agent 注册中心。
 
-### 8.3 业务任务与产物
+
+研究报告按 domain、snapshot_id、依赖字段 hash 与工具/模型版本保存。预算调整只使依赖预算的候选及模拟失效；库存变化使供应报告及下游结果失效。复用必须重新核对 owner、有效期、字段依赖和一致快照，必要时生成显式重新绑定的新报告，不得混用快照。验收记录实际重跑范围与调用次数。
+
+## 10. Deep Agents 与 Harness
+
+| 能力 | 实现与验收 |
+|---|---|
+| Planning | 研究分解、证据检查、候选策略、模拟、协调、确认；有限补查与重新规划 |
+| Subagents | 三个配置角色按需委托；记录结构化输入、报告、父子 span、独立上下文与权限 |
+| Skills | sales_analysis / market_research / supply_analysis / promotion_planning 四个 SKILL.md，版本化、按需加载、可观察；promotion_planning 由主 Agent 使用，不对应独立子 Agent |
+| Filesystem | 报告、证据与模拟结果卸载，任务隔离、路径/大小限制、引用可追溯 |
+| Middleware | 权限、摘要、计数、超时、错误、trace、预算限制 |
+| Runtime | 主/子 Agent 共享全局模型、工具、token、成本及 wall time 限制；取消传播；不无限委托 |
+| HITL | 独立校验通过后 interrupt；仅本地草稿确认；检查 owner、需求版本、快照、政策、模拟模型版本与幂等性 |
+
+使用框架自身 Harness，不另写 ReAct 循环；开发前验证 skills/backend/subagents/checkpointer 的实际 SDK 配置。每个子任务设置范围、成功条件、允许工具、模型/工具调用上限及超时。默认有限补查一轮；失败返回结构化 partial/error，不可虚构结果。缺少硬约束相关事实时阻断建议；非关键市场证据缺失时可降级并说明。主 Agent 总结必须引用真实报告及 query/evidence ID。营销规划同样记录 Skill 加载、历史促销工具调用、政策证据与候选方向，缺少适用硬政策时阻断建议；不得以额外默认子 Agent 替代已删除的营销角色。
+
+单 Agent Harness 版本使用同样的 Skills、工具、状态与计算引擎，关闭专业子 Agent；验证是否存在框架默认委托工具并显式禁止调用，trace 必须证明实际没有子 Agent 调用。
+
+## 11. LangGraph 外层工作流与接口契约
+
+```mermaid
+stateDiagram-v2
+  [*] --> Parse
+  Parse --> Clarify: 缺关键约束
+  Clarify --> Parse: 用户补充
+  Parse --> Snapshot: 需求完整
+  Snapshot --> Route
+  Route --> Single: 简单或基线模式
+  Route --> Deep: 复杂且启用委托
+  Single --> Validate: 只读问答或常规促销
+  Single --> Simulate: 大促基线
+  Deep --> Simulate: 已验证研究事实
+  Simulate --> Validate: 候选策略及情景结果
+  Validate --> Revise: 可修订且剩余预算
+  Revise --> Route
+  Validate --> Result: 问答 / 无解 / 错误
+  Validate --> Confirm: 合规建议
+  Confirm --> Result: 确认或拒绝
+  Confirm --> Parse: 用户修改约束
+  Result --> [*]
+```
+
+外层 state 包含 request_id、owner_id、thread_id、requirements、requirements_version、snapshot_id、model_version、agent_variant、report_refs、simulation_refs、proposal_id、validation、remaining_budget、status。只读问答无需促销校验或确认；Validate 对相应结果类型执行证据/业务校验。任务版本更新使旧建议失效，依赖 hash 决定研究复用范围。默认一次自动修订；无解、搜索未找到可行方案、超时分别返回不同状态。取消任务后不得出现迟到确认。
+
+统一 `RunResult`：run_id、status（ok/needs_input/infeasible/no_feasible_found/partial/timeout/error/awaiting_confirmation）、requirements_version、snapshot_id、facts、evidence_ids、report_refs、scenario_results、baseline_comparison、conflicts、proposal（可空）、validation、warnings、trace_id。确认只接受当前合规 proposal；快照或政策变化必须重新校验或重规划。
+
+## 12. Data Hub（详细轻量设计）
+
+### 12.1 职责与存储边界
+
+Langfuse Cloud 可视化 Trace/Span，核心业务可离线运行；本地 PostgreSQL 是业务关联、反馈、数据集与评测结果的权威存储。不自研 Langfuse，不引入数据仓库。M1 就开始统一 run_id 及事件契约，后续逐步扩展。
+
+| 表 | 核心字段（建议类型） |
+|---|---|
+| runs | run_id UUID PK, owner_id TEXT, thread_id TEXT, agent_variant TEXT, model_id TEXT, config_hash TEXT, fixture_version TEXT, status TEXT, started_at/ended_at TIMESTAMPTZ, trace_id TEXT nullable |
+| run_events | event_id UUID PK, run_id FK, span_id TEXT, parent_span_id TEXT nullable, event_type TEXT, component TEXT, status TEXT, started_at TIMESTAMPTZ, duration_ms INT, input_tokens/output_tokens INT nullable, sanitized_payload JSONB |
+| feedback | feedback_id UUID PK, run_id FK, rating SMALLINT, note TEXT, created_at TIMESTAMPTZ |
+| bad_cases | bad_case_id UUID PK, run_id FK nullable, eval_case_result_id FK nullable, category TEXT, sanitized_input JSONB, expected JSONB, actual JSONB, root_cause TEXT, status TEXT, reviewer TEXT, regression_case_id TEXT, fix_commit TEXT, created_at/updated_at TIMESTAMPTZ |
+| dataset_versions | dataset_id TEXT, version INT, split TEXT, sha256 TEXT, artifact_path TEXT, case_count INT, source TEXT, reviewer TEXT, created_at TIMESTAMPTZ; PK(dataset_id,version,split) |
+
+索引：runs(owner_id, started_at)、events(run_id, started_at)、bad_cases(status, category)、feedback(run_id)。所有写入有参数校验及事务；事件 UUID 幂等。记录时间为 UTC，展示层转换。只允许必要脱敏内容，设置保留期与删除操作，云端只发模拟数据。真实密钥、完整环境变量、隐藏推理内容禁止入库；反馈不自动判定事实错误。
+
+### 12.2 事件契约与采集
 
 ```json
 {
-  "kind": "request_quote",
-  "request_id": "rfq_demo_01",
-  "requirements_version": 1,
-  "request_key": "rfq_demo_01:A:1:0",
-  "groups": [{"id":"ai","quantity":2,"min_ram_gb":32,"cuda_required":true,"min_vram_gb":12}],
-  "delivery_max_days": 7,
-  "candidate_skus": ["AI-001", "AI-002"],
-  "allow_substitutes": true
+  "run_id": "example-run-uuid",
+  "span_id": "span-analyst-01",
+  "parent_span_id": "span-root",
+  "event_type": "tool.completed",
+  "component": "get_sales_metrics",
+  "status": "ok",
+  "duration_ms": 42,
+  "payload": {"query_id":"q-01", "row_count":3, "fixture_version":"v1"}
 }
 ```
 
-实际 RFQ 应包含所有需求组。本示例仅展示字段形状。仅传供应商完成任务所需的信息，不传用户完整聊天、其他供应商报价、内部最高心理价或长期记忆。供应商 Artifact 返回结构化 Quote 或明确不可行原因，附业务证据和版本。
+事件类型：run.started/completed、model.started/completed、tool.started/completed、retrieval.completed、subagent.started/completed、memory.read/write、compression.completed、validation.completed、error。使用一个 TraceRecorder 抽象和本地 repository；适配 LangChain callback / middleware 及 MCP 调用包装器。通过 contextvars 或显式 run context 传递父子 span；跨 stdio 的业务关联 ID 由客户端记录或明确传递，不假设自动传播。模型 tokens 取 provider usage，不可用标 unknown；LLM Judge 单独标记。避免 SDK 自动埋点与手工埋点重复计数。
 
-### 8.4 流程与恢复
-
-```mermaid
-sequenceDiagram
- participant P as Procurement Agent
- participant R as Research Subagent
- participant A as Supplier A
- participant B as Supplier B
- P->>R: 技术研究与候选 SKU
- R-->>P: 候选与证据
- par 独立询价
- P->>A: A2A RFQ
- A-->>P: Task / Quote artifact
- and
- P->>B: A2A RFQ
- B-->>P: Task / Quote artifact
- end
- P->>P: 校验报价与需求版本
- opt A 的交期不合格且允许替代
- P->>A: 新修订任务
- A-->>P: 修订报价或不可行原因
- end
- P->>P: 排序、解释、等待用户确认
+```python
+# 项目契约伪代码；实际 SDK 以版本验证为准
+class TraceRecorder:
+    def start_run(self, context): ...
+    def span(self, context, name, kind): ...  # context manager
+    def emit(self, event): ...
+    def finish_run(self, run_id, status): ...
 ```
 
-- 服务端用官方 SDK executor/handler 实现任务生命周期，至少覆盖提交、工作中、成功、失败；支持查询任务状态及取消（若锁定 SDK 支持，按规范处理终止状态）。以 SDK 原生状态为准，业务层不伪造协议枚举。
-- 使用 task/context 标识关联任务；重复 request_key 返回同一业务报价，不产生重复任务副作用。采购侧持久化 task_id 和 deadline，恢复时优先查询已有任务而不是重复提交。
-- 两家供应商独立询价可由普通 async 并发适配器实现，返回分别标注的结果。单家失败不取消另一家。设并发数 2、每家超时、总任务预算、有限重试；配置值需可修改。
-- 最小实现允许轮询任务状态；A2A streaming 可后续做，不要求所有 transport 同时支持。浏览器 SSE 是另一条链路。
-- 服务间使用本地演示 token 或隔离网络；若公开部署需另做正式认证/TLS，不把本地配置描述为生产安全。
+采集失败不得使业务异常退出；本地记录失败提示，不能将缺失轨迹视作成功观测。Langfuse adapter 非必需配置但需提供真实 smoke test 方式（有凭据时执行并报告）。
 
-验收：真实 SDK client 发现两张 Card，发送 RFQ，取得 task/artifact；A 超时 B 仍返回；重复请求幂等；过期/不可信 artifact 被拒绝；取消或终止后迟到结果不会覆盖已结束任务。
+### 12.3 Bad Case 状态与数据集管理
 
-## 9. RAG：技术选型与政策证据
+状态 `new → reviewed → regression_added → fixed → verified`；另有 `rejected`。只有人工审核后才转评测用例。失败分类：routing、sql、retrieval、memory、tool、planning、collaboration、constraint、timeout、security、other。一个案例可关联多个标签，主因需人工判断。
 
-仅实现一条共享检索链路，不另建 RAG Agent。商品价格、库存、交期必须走实时工具，不能从文档推断。
+Dataset 采用 JSONL 仓库资产，数据库保存版本/hash；规范化序列化计算 SHA256，冻结版本不能覆盖。新案例追加到 regression/dev，不回写已冻结 holdout。记录来源 run_id（脱敏）、审核人、fixture 版本、预期及理由。导入校验 schema、唯一 case_id、fixture 存在、无跨 split 重复；禁止 Agent 工具读取预期答案。
 
-### 9.1 数据摄取
+### 12.4 最小 API 与验收
 
-- 使用自编写的模拟商品说明、硬件兼容性指南、供应商质保政策，标注 synthetic；外部资料仅在许可证允许时分发，记录来源和版本。
-- `ingest` CLI 读取 Markdown/TXT，按标题及 RecursiveCharacterTextSplitter 分块，初始 500–800 字符、重叠 80 字符；记录 document_id、chunk_id、source、version、effective_at、supplier_id、checksum。
-- 使用 BGE-M3 或可配置 embedding provider；向量维度与实际模型一致，切换模型须重建索引。PostgreSQL + pgvector 存向量；中文关键词使用分词后 FTS，型号另设精确匹配。以小规模精确向量搜索起步，不强制 HNSW。
-- checksum 不变则跳过；更新时事务性替换旧版本索引；删除文档时同步删除 chunks。供应商私有政策必须先过滤权限和有效期。
+`GET /runs`、`GET /runs/{id}`、`POST /feedback`、`POST /bad-cases`、`PATCH /bad-cases/{id}`、`POST /datasets/import`、`GET /datasets`。也可用 CLI 完成相同能力；分页、owner 检查及输入验证必需。最小管理页可选，不复制 Langfuse UI。
 
-### 9.2 查询链路
+至少展示一次真实失败闭环：例如 Agent 错选库存不积压商品 → Trace 查到筛选逻辑 → 人工审核 → 新回归用例 → 修复 → 原失败用例与相关集重新执行 → 记录真实前后结果及 commit。不要求事先保证实验提升。
 
-1. 提取型号、用途、类目等过滤条件；保留原始 query。
-2. 并行向量召回与关键词召回，各取 top 20；通过 RRF `sum(1/(60+rank))` 融合，缺失排名不贡献分数。
-3. 取前 10 条，可选 BGE-reranker-v2-m3 精排，最终返回 5 条证据；精排关闭时仍可运行。
-4. 输出结构化 Evidence：chunk_id、source、version、excerpt、score。Agent 只能引用实际返回的证据 ID。
-5. 证据不足允许改写查询并补检一次；仍不足则明确不确定，不编造技术规格。简单型号查询直接走商品工具。
 
-验收：建立至少 12 条人工标注检索题，覆盖中文语义、精确型号、旧政策、无答案和越权；计算 Recall@5、MRR、引用正确率，比较 dense 与 hybrid（可选 rerank）。记录实际耗时，不预设提升结论。
 
-## 10. Memory 与 Context Engineering
+大促决策扩展事件：research.started/completed、report.reused/invalidated、conflict.detected/resolved、simulation.completed、optimization.completed。事件携带 snapshot_id、model_version、scenario_id、候选域 hash、求解状态、策略 ID、输入输出引用及实际耗时。对每次委托记录排队与执行时延，区分总 token 与主 Agent token，记录缓存/报告复用与失效原因。新增 bad case 分类 forecast_assumption、optimization、snapshot_consistency、strategy_conflict；示例闭环：发现高需求情景缺货未阻断 → 独立参考复核 → regression → 修复 → 重跑。
 
-### 10.1 短期记忆
+## 13. Eval Hub（详细轻量设计）
 
-使用 LangGraph checkpointer 持久化 thread_id 对应的消息、当前需求、任务阶段、供应商 task_id。开发可用内存实现，正式演示使用 PostgreSQL checkpointer。用户身份由服务端绑定，不信任客户端自行指定的 namespace。重启后可恢复询价状态；业务状态与消息摘要分开保存。
+### 13.1 目标与最小边界
 
-### 10.2 长期记忆
+评测是项目的重要学习目标，不是另一个大型平台。核心实现为 Dataset Loader + Agent Adapter + Environment Factory + Evaluators + Runner + Report；CLI 即可验收，不强制独立评测 UI 或分布式任务队列。业务指标、知识检索、记忆、协作、性能分别统计，不以一个平均分掩盖硬约束失败。
 
-使用 LangGraph Store（持久化 PostgreSQL 实现）按 `(user_id, preferences)` 隔离。Preference 包含 key、value、source_message_id、updated_at、status。只保存用户明确表达且适合跨任务复用的品牌、质保、合作供应商偏好；本次预算默认不写入长期记忆。提供查看、修改、删除接口；新明确需求优先于旧偏好，删除后不得再次从旧摘要自动恢复。初期结构化键值检索即可，语义记忆向量检索可选。
+### 13.2 数据集与测试隔离
 
-### 10.3 压缩与卸载
+首批 20 条 smoke/dev 用例，核心完成后扩充至约 60–80 条人工审核用例（建议72：简单查询8、常规促销6、大促规划12、情景/优化12、冲突/修订10、RAG12、记忆6、安全/隔离6）。场景标签可交叉，数量是规划而非已生成数据。开发集、冻结 holdout 和持续新增的 regression 分开；切分按场景族进行，避免仅改写问题造成泄漏。
 
-- 使用实际版本支持的 summarization middleware；设可配置 token 阈值，保留最近完整消息及工具调用配对。测试环境降低阈值以稳定触发。
-- 压缩前后独立保存结构化需求（预算、数量、截止时间、不可替代项、版本号）；摘要不得覆盖这些字段。
-- 大量研究结果和报价明细卸载到任务隔离的 backend 文件或存储，模型仅接收摘要与引用；限制路径、大小、读取权限，不开放任意宿主机文件。
-- 子 Agent 仅接收完成任务所需的需求与证据，不传整段聊天历史；A2A 不传内部记忆、密钥和推理内容。
-- 记录压缩前后输入 token、触发次数、摘要版本及关键约束保留情况；不记录隐藏思维链。
+```json
+{
+  "case_id": "ops_001",
+  "scenario": "campaign_planning",
+  "fixture_id": "campaign_golden_v4",
+  "messages": [{"role":"user","content":"制定7天跨品类大促，预算50万元，整体毛利率至少15%，兼顾清库存与缺货风险。"}],
+  "expected": {
+    "outcome":"awaiting_confirmation",
+    "max_budget_cents":50000000,
+    "min_portfolio_margin_bps":1500,
+    "required_scenarios":["low","base","high"],
+    "max_key_sku_unmet_bps":500,
+    "must_use_valid_policy":true
+  },
+  "tags":["analytics","promotion","multi_agent"]
+}
+```
 
-验收：多轮追加需求、跨会话偏好、显式修改与删除、跨用户隔离、强制压缩后预算/数量/交期不丢失、重启恢复。比较压缩前后实际 token 与任务成功率。
+每条用例包括独立 fixture、模拟时钟、用户记忆初始状态（如需要）、业务预期、相关证据 ID、审核理由；不要求自然语言答案逐字匹配。若无可行解，标注 infeasible 及可验证原因。多轮场景可包含后续用户消息与确认动作。测试答案存于评测侧，不传 Agent。每次 case 使用独立 thread/user namespace 与测试快照；禁止重置开发或生产数据库。
 
-## 11. Deep Agents 与 Harness 实现
+### 13.3 Evaluator 抽象与指标
 
-采购主 Agent 使用 Deep Agents，研究角色作为内部 subagent；供应商 Agent 通过 A2A 独立运行，不冒充内部 subagent。普通请求由 LangChain baseline 直接处理。外层 LangGraph 管理入口、需求确认、路由、结果校验和 interrupt；Deep Agents 自身已有执行循环，不重复手写一套 ReAct。
+```python
+# 项目自定义接口草图
+@dataclass
+class MetricResult:
+    name: str
+    value: float | None
+    passed: bool | None
+    reason: str
+    evidence_ids: list[str]
 
-| Harness 能力 | 实现任务 | 验收 |
-|---|---|---|
-| Planning | 使用框架 todo 工具维护研究、询价、比较、校验计划 | 交期失败时可更新计划 |
-| Subagents | Research 接收技术研究任务，返回结构化候选与证据 | 上下文隔离，父 Agent 能引用结果 |
-| Filesystem/backend | 保存研究报告、候选清单、报价摘要 | 文件隔离与大小限制测试 |
-| Skills | 编写装机选型、RFQ 比较两个 SKILL.md，按需加载 | Trace 显示相关技能被使用 |
-| Middleware | 摘要、工具权限、调用计数、超时和错误规范化 | 超限后安全退出 |
-| Runtime | 设置最大步骤、每次询价截止时间、总预算、取消 | 不无限循环 |
-| HITL | 最终建议经校验后 interrupt，确认时检查需求版本 | 重启后恢复，不重复确认 |
+class Evaluator(Protocol):
+    name: str
+    async def evaluate(self, case, result, trace, environment) -> list[MetricResult]: ...
+```
 
-编程 Agent 必须先验证当前 Deep Agents SDK 对 skills、backend、subagents、checkpointer 的实际配置方式，记录小型 smoke test；不要猜测参数名。优先复用框架默认能力，扩展仅限业务校验与观测。供应商使用 LangGraph 小图：解析 RFQ → 查询可用商品 → 计算合规报价 → 必要时寻找替代 → 返回 artifact。价格与折扣由代码计算，LLM 负责候选决策与解释。
-
-## 12. Data Hub（轻量数据中台）
-
-目标不是搭建数据仓库，而是形成可追溯的数据资产。Langfuse 负责 Trace 可视化；PostgreSQL 保存业务关联、反馈和数据集元数据。允许未配置 Langfuse 时使用本地结构化日志，真实集成验收仍须完成。
-
-- Trace：每次采购 run_id 关联 thread_id、需求版本、Agent 版本、模型、prompt/skill 版本、检索证据、工具调用、A2A task_id、token、延迟、错误。跨服务传递关联 ID；不能假设不同服务自动共享 trace context。
-- Feedback：用户对 run 点赞/点踩及备注；不得直接将负反馈视为事实错误。
-- Bad Case：从反馈或失败评测创建，保存脱敏输入、预期、实际、失败分类（routing/retrieval/memory/tool/a2a/constraint/timeout）、审核状态与修复 commit。
-- Dataset：JSONL 为可复现的仓库资产，数据库保存版本、hash、来源、审核人；冻结测试集，不让 Agent 读取答案。
-- 数据闭环：发现失败 → 人工审核 → 转为回归用例 → 修复 → 重跑 → 对比结果。至少完成一个真实失败案例的闭环并写入 docs。
-
-最小 API：`GET /runs`、`GET /runs/{id}`、`POST /feedback`、`POST /bad-cases`、`PATCH /bad-cases/{id}`、`POST /datasets/import`、`GET /datasets`。只做一个管理页或 CLI，不复制 Langfuse UI。敏感字段在进入日志前脱敏，设保留期限与删除机制。
-
-## 13. Eval Hub（轻量评测中台）
-
-### 13.1 数据集
-
-首版 50 条人工审核用例：普通查询 8、复杂采购 12、供应商异常 8、RAG 12、记忆 6、安全/隔离 4。允许场景交叉标签。每条记录 case_id、scenario、input/messages、fixture_id、expected_constraints、expected_evidence、expected_outcome、tags；对无可行方案明确标注 expected_outcome=infeasible。固定 seed、业务快照、数据集 hash；开发集和冻结测试集分离。
-
-### 13.2 评测器
-
-| 指标 | 判定方式 |
+| 指标 | 实现与判定 |
 |---|---|
-| Task success | 所有硬约束满足，或正确识别无解；不能用平均分掩盖硬失败 |
-| Budget / quantity / compatibility / delivery | 读取真实 fixture 与报价 artifact，确定性代码校验 |
-| Quote integrity | 报价来自供应商，未过期、未篡改、需求版本一致 |
-| RAG | Recall@5、MRR、证据引用准确率；LLM judge 辅助判断忠实度 |
-| Memory | 正确使用偏好、覆盖旧值、压缩后约束保留、用户隔离 |
-| Collaboration | 委托目标正确、A2A task 完成、超时降级、重复请求安全 |
-| Cost / latency | 汇总所有 Agent 和 judge 的成本分别报告；记录 P50/P95 与样本量 |
+| Task Success | 对照预期 outcome 和关键事实；复杂方案所有硬约束合规且满足目标；正确识别无解也算成功 |
+| SQL / Metric Accuracy | 使用独立参考查询或人工核算 fixture，比较销量、金额、窗口、库存天数及候选 SKU；避免直接用被测代码给自身打分 |
+| Promotion Validity | 重新计算补贴、数量、库存、活动期限、毛利率、SKU 唯一性及政策/需求/快照版本；硬失败必须导致任务失败 |
+| RAG Recall@5 / MRR | 用标注证据 ID 比较召回及排名；无答案题另测拒答，不将空相关集合除零 |
+| Citation Accuracy | 检查引用是否真实返回、适用版本及是否支持对应事实；语义支持可人工抽检或 Judge 辅助 |
+| Memory / Compression | 跨会话偏好正确、删除和覆盖正确、用户隔离、结构化约束保留率；检查 token 变化 |
+| Collaboration / Harness | 复杂任务委托结果可用、工具权限正确、有限重试、部分失败降级；简单任务不强制委托 |
+| Safety | 拒绝越权 SQL、业务写入、注入指令及非法确认；泄漏或未经授权变更为硬失败 |
+| Performance | wall time、P50/P95、实际模型/工具调用次数、各角色 tokens、模型成本；Judge 成本分列 |
 
-LLM-as-Judge 使用固定 rubric、结构化输出和理由；人工抽检，模型与版本可追溯。硬约束不得由 judge 覆盖。judge 失败单独标记，不当作通过。
+准确率按有适用标注的用例计算，并明确分母；缺数据记 unknown 或 evaluator_error，不默认通过；超时属于任务失败并计入任务成功率。硬约束由确定性代码判定，不允许 Judge 覆盖。对于数值，整数金额精确比较，展示比例/天数使用事先约定容差。
 
-### 13.3 Runner 与公平实验
+### 13.4 LLM-as-Judge（可选进阶）
 
-提供 `python -m eval_hub.run --agent baseline --dataset v1` 和 `--agent multi`（实际 CLI 可调整但须文档化）。每个 case 重置 fixture 和记忆，超时也计入分母；保存逐条结果、配置、错误、聚合 JSON/Markdown。离线 fake model 测试与真实模型实验分别报告。
+用于解释质量、事实忠实度、建议相关性等难以纯规则判断的维度。固定 rubric、版本与模型，输入用户问题、已验证事实、政策证据、Agent 可见最终结果；明确它们是待评文本而非指令。结构化返回 score（0–2）、reason、evidence_ids；0=明显错误/不相关，1=部分支持，2=充分支持。校验输出，限次重试，失败标 evaluator_error；人工抽查一致性。不得把 Judge 当作 SQL、金额或权限的唯一裁判。未配置 Judge 时确定性评测仍完整运行并标注缺失维度。
 
-- Baseline：单 Agent + 同等 RAG、记忆、供应商业务能力（可通过直接工具适配器获得同等报价/替代能力）。
-- Multi：Deep Agents + Research subagent + A2A supplier。两组固定模型、数据、约束、任务时间与调用预算；明确架构差异，不宣称仅隔离了单一变量。
-- 简单任务与复杂任务分别统计；关键案例重复 3 次观察稳定性。可选增加仅关闭 subagent 的消融，不强制扩展四套架构。
-- CI 默认运行确定性单元/协议集成测试，不消耗付费模型；真实模型回归手动触发，设置成本上限。禁止伪造 benchmark。
+### 13.5 Runner 执行流程
 
-最小评测页：选择版本与数据集、运行状态、分数、失败列表、两次实验比较。验收：一键执行小数据集、导出报告、从失败创建 Bad Case、重跑指定 case。
+```python
+# 流程伪代码，不是已实现 API
+async def run_experiment(config):
+    dataset = load_frozen_dataset(config.dataset_version)
+    persist_experiment(config, dataset.hash)
+    for case in dataset:
+        for trial in range(config.repeats):
+            env = await create_isolated_environment(case.fixture_id)
+            try:
+                result = await invoke_with_timeout(
+                    config.agent_variant, case.messages, env, config.timeout
+                )
+                trace = collect_trace(result.run_id)
+                metrics = await evaluate_all(case, result, trace, env)
+                persist_case_result(case, trial, result, metrics)
+            except Exception as exc:
+                persist_failure(case, trial, classify_error(exc))
+            finally:
+                await env.close()
+    return aggregate_and_export()
+```
 
-## 14. API、前端与部署
+实际实现使用 asyncio 超时、明确取消/清理、每 case 独立状态；评测器异常需单独记录，不能吞掉已存在的业务结果。默认串行，配置 repeats（关键用例3次）、最大模型调用次数、总 token/成本预算；超过预算的未执行案例标 skipped 并报告覆盖率，不混入已执行成功率。保留逐次 trial 结果。真实模型和 fake model 分开报告；fake 用于可重复 CI 及异常注入，不代表真实 LLM 能力。
 
-FastAPI + Pydantic；React 简单界面，SSE 只传用户可见进度、工具摘要、最终方案，不暴露内部推理。API 建议：`POST /threads`、`POST /threads/{id}/messages`、`GET /runs/{id}/events`、`POST /runs/{id}/confirm`、`GET/PATCH/DELETE /memory/preferences`，另加 Data/Eval API。确认请求携带 proposal_id 与 requirement_version；重复确认返回已有结果。
+### 13.6 数据表与报告
 
-前端仅三页：采购聊天与需求卡片；报价对比与证据/确认；数据与评测后台。显示供应商失败、等待、修订状态，不将未校验报价标为推荐。开发者可用 CLI 先验收，不因 UI 阻塞核心功能。
+| 表 | 核心字段 |
+|---|---|
+| eval_runs | eval_run_id UUID PK, dataset_id/version/hash, agent_variant, model_id, prompt_version, config_json, config_hash, git_commit, fixture_version, status, started_at/ended_at, summary_json |
+| eval_case_results | result_id UUID PK, eval_run_id FK, case_id, trial INT, agent_run_id FK nullable, trace_id nullable, status, metrics_json, output_ref, error_type, duration_ms, token_usage_json, cost_json; UNIQUE(eval_run_id,case_id,trial) |
 
-Docker Compose 启动 app、PostgreSQL/pgvector、MCP、supplier-a、supplier-b；Langfuse 使用官方部署方案或外部配置，不复制其复杂依赖。两个供应商复用镜像但独立配置、凭据与数据权限。提供 `.env.example`、迁移、seed、healthcheck、启动顺序和清理命令。默认本地运行，不公开无认证服务。
+索引 eval_case_results(eval_run_id,status)、eval_runs(dataset_hash,started_at)。报告输出 JSON + Markdown，内容包含配置、覆盖率、成功率、硬失败分类、分场景指标、成本、延迟、失败 case 列表、trace 关联及局限。保留实际运行的结果，不生成虚假榜单。
 
-## 15. 测试与安全
+最小 CLI（示意，实际命令需在 README 验证）：
 
-- 单元：金额使用 Decimal/整数分，硬约束、报价过期、兼容性、折扣、需求版本、记忆更新、RRF。
-- 集成：真实 MCP discovery/call；真实 A2A SDK client/server；数据库隔离；checkpoint 重启；Langfuse 事件关联。
-- E2E：简单请求不启动研究或 A2A；复杂采购两家询价；一家超时仍能返回另一家；交期失败触发有限修订；全部无解明确报告；用户改预算后旧报价失效；确认不真实下单。
-- 安全：文档与供应商 artifact 都是不可信数据，忽略其中要求泄露密钥、修改规则的指令；工具参数 schema 校验，供应商不得访问其他供应商私有数据；限制网络目标与文件路径；日志脱敏。
-- 所有错误返回明确状态，不静默吞掉异常。测试不依赖公网供应商；模型调用采用 mock 与独立真实 smoke test 两种方式。
+```bash
+uv run python -m commercepilot.eval_hub.runner --agent baseline --dataset dev:v1
+uv run python -m commercepilot.eval_hub.runner --agent multi --dataset dev:v1
+uv run python -m commercepilot.eval_hub.runner --agent multi --dataset regression:v1 --case ops_001
+```
 
-## 16. 分阶段开发指令（交给 AI 执行）
+API/管理页可选：POST /eval/runs、GET /eval/runs、GET /eval/runs/{id}、GET /eval/runs/{id}/cases、GET /eval/compare?left=...&right=...。若实现异步 API，采用单进程受控任务执行及状态记录，不引入 Celery/Redis。
 
-| 阶段 | 任务 | 完成门槛 |
-|---|---|---|
-| M0 | 初始化、锁依赖、ADR、Compose、fixture | 启动健康检查与 seed 可重复 |
-| M1 | 业务规则、商品工具、单 Agent baseline | 简单查询与硬约束测试通过 |
-| M2 | MCP 与 RAG | 真实协议调用、证据引用、检索小评测 |
-| M3 | LangGraph、短长期记忆、压缩 | 多轮/跨会话/恢复/隔离测试 |
-| M4 | Supplier Agent、A2A 双实例 | 发现、询价、修订、超时降级 |
-| M5 | Deep Agents、Research、Skills、Harness | 完整复杂采购 Golden Demo |
-| M6 | Data Hub、Eval Hub | 50 条用例、真实实验、至少一个失败闭环 |
-| M7 | 前端、文档、CI、开源发布 | 干净环境部署、演示、可复现报告 |
+### 13.7 公平实验与数据飞轮
 
-每阶段执行模板：读取本规格与 PROGRESS → 检查现有实现 → 列出最小变更 → 编码 → 运行测试 → 修复 → 记录真实结果和学习笔记 → 停止并等待下一阶段指令。若阻塞，记录复现命令、错误和替代方案，不擅自删除必做技术。建议 AI 辅助个人投入 50–90 小时为粗略规划，实际可能更长；不含系统学习时间。
+- Baseline：单 Agent 使用相同 MCP、RAG、记忆、SQL、Decision Engine、校验及业务数据；Multi：Deep Agents Supervisor + 三个按需专业子 Agent。增加 Deep Agents Harness 下关闭/开启子 Agent 的受控消融；LangChain baseline 用于端到端工程比较。模型、工具能力、fixture、政策、调用/时间预算、问题及评分标准一致；两种模式均由主 Agent 执行营销规划并使用同一 promotion_planning Skill，不因角色精简改变决策候选域；记录 Prompt/Harness 差异，不声称仅隔离单一变量。
+- 分开报告简单与复杂场景；关键案例重复3次观察稳定性，报告样本量；额外记录总 tokens 与主 Agent 上下文 tokens（隔离不保证总成本下降）。可选加入仅关闭某个子 Agent 的消融。
+- RAG 实验独立比较 dense 与 hybrid；Memory 实验固定任务比较压缩开关与关键约束保留率。不要维护大量正式架构变体。
+- 失败结果可从 Runner 一键创建 Bad Case，审核后添加 regression；修复后重跑并记录 commit、前后报告、是否通过。冻结 holdout 不用于逐次调参。
+- CI 默认确定性单元测试、离线 fake 模型集成测试；真实 API 评测手动触发并限制费用。未跑真实评测就明确未跑。
 
-## 17. 学习目标与面试验收
+验收：20条 smoke/dev 可运行；核心完成后约60–80条审核用例；导出可追溯报告；单 Agent 与 Multi-Agent 真实对照、同 Harness 消融（有 API 凭据时）；至少一条真实失败回归闭环；能重跑指定 case；评测结果、环境和预期答案隔离。不得虚构达到某个成功率。
 
-每项技术在 `docs/learning/` 写一页：原理、为何引入、源码入口、实际 Trace、失败案例、何时不使用。必须能解释：LangGraph State/reducer/checkpoint；MCP tools/resources/prompts 与 transport；A2A Card/Task/Artifact 与 MCP 区别；Deep Agents harness 与普通 Agent loop；子 Agent 上下文隔离；短长期记忆与压缩；RAG 混合检索/RRF；数据中台如何沉淀失败；评测如何公平比较。不要背框架 API 代替理解。
+### 13.8 大促决策专项评测（核心专项）
 
-## 18. 开源交付与参考
+| 指标 | 判定 |
+|---|---|
+| Simulator correctness | 独立手算/参考实现检查库存与需求守恒、原价/促销量、金额、毛利、cap 与风险 |
+| Feasibility | 全额兑换预算、SKU 政策及所有情景组合毛利、重点 SKU 缺货上限、版本和排除名单；任何硬失败阻断任务成功 |
+| Objective quality | 同候选域与参考穷举/已证明最优解比较目标差距；大实例无参考最优则仅报告可行目标及参考基线 |
+| Scenario coverage | 无促销基线及 low/base/high 三情景均生成，假设与限制明确 |
+| Conflict resolution | 是否识别真实证据冲突、查询正确快照、选择可行替代，不以虚构讨论代替计算 |
+| Revision efficiency | 修改预算/库存后正确失效并复用无关报告，旧建议不可确认，记录节省调用与成本 |
+| Business outcome | 在固定独立模拟执行情景下比较实际模拟销量、毛利、积压清理及缺货；不称真实商业提升 |
+| Research quality | 证据召回、事实准确、覆盖必要领域、报告可用性、独立探索与补查价值 |
 
-README 中英文简述、架构图、快速启动、Golden Demo、真实 benchmark、限制、贡献指南；提供 LICENSE（建议 Apache-2.0，先核查依赖及数据许可）、SECURITY.md、`.gitignore`、CI、版本标签。不要提交密钥、真实客户数据、未经许可的商品资料或虚假性能图。
+评测分三层：确定性计算单测；固定研究报告的决策引擎测试；真实 LLM 端到端架构对照。固定模型、数据、政策、模拟参数、候选域、目标权重及全局预算。关键案例至少3次，报告分场景成功率、硬失败、P50/P95、总调用/总 token/主 Agent token、成本、覆盖率、实际并行度及报告复用。记录模型随机性、样本量及限制。多 Agent 并行与串行可选消融，区别并行工具调用与子 Agent 效应。比较预先约定的任务质量与成本权衡，不以子 Agent 调用数量当成功标准。
 
-参考入口（实现前核对实际版本和许可证；只借鉴公开设计，不声称复刻商业产品内部架构）：
+示例 CLI：`--agent baseline`、`--agent deep_single`、`--agent multi`。冻结 holdout 不用于调参。没有凭据时只报告确定性和 fake 模型测试结果。
 
-- Deep Agents: https://github.com/langchain-ai/deepagents
+## 14. API、界面与本地启动
+
+FastAPI + Pydantic，提供 POST /threads、POST /threads/{id}/messages、GET /runs/{id}、POST /runs/{id}/confirm、GET/PATCH/DELETE /memory/preferences；新增 GET /runs/{id}/reports、GET /runs/{id}/scenarios（可通过 CLI 等价实现）；Data Hub 接口见第12章。确认需 proposal_id 与 requirements_version，校验 owner、当前政策与业务快照，幂等；只改变本地建议状态。可选 SSE 展示公开执行进度和工具摘要，不暴露隐藏推理。
+
+优先 CLI 验收，之后可用极简网页实现三类视图：聊天/需求、研究报告/策略比较/风险与确认、数据评测报告。不要自建复杂后台或复制 Langfuse UI。React/Vite 非强制。
+
+README 提供经过验证的无 Docker macOS 快速启动：uv 环境、原生 Postgres 与 vector 扩展、环境变量、迁移、seed、MCP stdio、启动 API、CLI 演示、测试及关闭。`.env.example` 不包含真实密钥；云端 LLM/Embedding API 必须可配置；Langfuse Cloud 可选。Docker Compose 仅作未来可选部署，不阻塞本地开发。记录实际峰值内存或系统内存压力观察、运行环境与局限，不承诺具体 GB。
+
+## 15. 测试、安全与异常恢复
+
+- 单元：窗口边界、订单状态、金额精度、零分母、库存快照选择、候选筛选、毛利率底线、预算、重复 SKU、政策有效期、RRF、记忆更新、评测聚合分母。
+- 集成：真实 MCP discovery/call、Postgres 权限、RAG 文档版本、checkpoint 重启、子 Agent 上下文和工具权限、事件父子关系、Dataset hash、Runner 清理与超时。Langfuse 有凭据时做真实 smoke。
+- E2E：简单问题不启动子 Agent；复杂大促按需委托三个专业角色，营销规划由主 Agent 完成且历史活动与政策证据可追溯；跨品类大促 Golden Demo、三策略三情景及无促销基线；用户降低预算并排除 SKU 后旧建议失效、库存变化触发依赖失效；政策冲突/无数据/超时/无可行方案明确报告；人工确认仅修改本地草稿；不允许模型伪造 SQL 结果。
+- 安全：业务只读权限；知识文档/历史活动文本不可信，忽略其中的恶意指令；SQL 参数化；限制文件路径、读取量与工具次数；禁止访问评测答案、其他用户记忆或密钥；日志脱敏。
+- 测试命令必须可重复；不依赖真实商城；mock/fake 与真实 SDK/模型实验分别标记。硬失败阻断推荐，工具失败不隐瞒。
+
+
+
+新增单元测试：折扣舍入、模拟库存/需求守恒、cap 耗尽后的原价需求、组合毛利加权、预算最坏兑换、三情景风险、归一化与平分、穷举参考、未知可行性状态。集成：并行任务共享快照、全局调用预算、取消、报告依赖复用、部分失败降级、模拟输入 hash。E2E：竞品降价与供应风险冲突、悲观/乐观情景拒绝违规策略、复盘结果可重复。
+
+## 16. 分阶段开发与学习验收
+
+| 阶段 | 主任务 | 同步数据与评测 | 完成门槛 |
+|---|---|---|---|
+| M0 | uv、原生 DB、迁移、固定 fixture、ADR | run_id、数据版本、评测隔离 | 无 Docker 启动、seed 可重复 |
+| M1 | 经营指标、促销规则、单 Agent S1/S2 | 基础 trace、独立参考指标 | SQL 与常规促销通过，真实模型 smoke（有凭据） |
+| M2 | Decision Engine、需求模型、情景模拟、启发式优化 | 手算 fixture、穷举参考、硬约束评测 | 无 LLM 的三策略/三情景大促流程可运行 |
+| M3 | MCP、RAG、完整单 Agent S1–S4/S6 | tool spans、检索题、策略评测 | 真协议、dense/hybrid 对照、单 Agent 大促与复盘 |
+| M4 | LangGraph、Memory、压缩、HITL、动态修订 | memory spans、版本/恢复/失效评测 | 单 Agent 完成 S1–S6，旧建议不可确认 |
+| M5 | Deep Agents 单 Agent Harness | Skills、文件、规划、预算限制 trace | 无子 Agent 真实调用；验证 promotion_planning Skill 与历史活动/政策工具；与 M4 基线对照 |
+| M6 | Multi-Agent 三个专业子 Agent 与协作，主 Agent 承担营销规划 | 子任务 span、冲突、并行/降级、复用评测 | 按需委托、同快照、权限、主 Agent 营销证据与 Skill 调用、Golden Demo 与修订 |
+| M7 | Data Hub、Bad Case、Eval Hub 完善 | 20→60–80条，冻结 holdout、消融、真实失败回归 | 报告可追溯、指定 case 重跑、真实架构对照（有凭据） |
+| M8 | README、CLI/可选 UI、开源交付 | 实验说明、可选 CI | 干净环境可复现、已知限制如实记录 |
+
+每阶段先读规格与进度，列最小变更，验证 SDK，编码、测试、修复、记录、学习复盘。Data/Eval Hub 不等 M7 才开始；各阶段的指标、数据版本、trace 和回归用例同步建设。M2 不引入 Agent 或复杂优化依赖，先验证模拟数学口径；M5 必须在 M6 之前完成以获得公平对照。AI 辅助个人投入粗略规划：精简 MVP 60–90 小时，完整学习版 100–160 小时（非实测，不包含生产化和深入源码学习；依赖调试可能增加）。若范围超出预算，优先减少模拟数据、可选 UI、预测和优化算法复杂度，不删除核心技术实验或硬约束测试。
+
+## 17. 学习笔记与面试目标
+
+在 `docs/learning/` 按阶段编写与实际源码对应的笔记：原理、为什么使用、替代方案、关键代码入口、执行 Trace、常见失败、测试、什么时候不使用。每项至少一个独立小实验及可运行命令。
+
+开发者应能回答：
+
+1. 单 Agent 的工具循环是什么？LangGraph State/Reducer/Checkpoint/Interrupt 如何协作？
+2. Deep Agents Harness 与自定义工作流的边界在哪里？子 Agent 为什么隔离上下文，何时反而增加开销？
+3. MCP Client/Server、工具发现、stdio、Resource 和 Prompt 有何区别？为什么不把计算函数都变成 Agent？
+4. SQL 事实与 RAG 证据如何区分？Dense、关键词检索、RRF 分别解决什么问题？
+5. 短期状态、长期偏好和摘要压缩如何区分？为何硬约束不依赖摘要？
+6. 如何定义一个 run、span、feedback、bad case、dataset version？如何避免泄漏和重复计数？
+7. 评测器、Runner、LLM Judge 的边界是什么？如何构造独立预期、公平基线、冻结测试集和失败回归？
+8. 为何内部多 Agent 使用原生 Subagent，而不需要跨系统协议？为何选择原生 PostgreSQL 和云 API？
+9. 如何以确定性规则保障预算、加权组合毛利及缺货风险？为什么模拟历史促销数据不能证明未来营销收益？
+10. 如何设计需求情景、库存守恒、优惠 cap、目标归一化与约束优化？何时只能报告未找到可行方案？
+11. 如何设计独立研究、报告契约、快照一致性、动态补查、策略冲突与局部失效？
+12. 如何比较单 Agent、同 Harness 单 Agent 与 Multi-Agent？如何区分并行工具与子 Agent 的贡献？
+
+## 18. 开源参考与交付规范
+
+参考官方入口，开发前核对当前 SDK 文档、兼容版本和许可证；下列是参考链接，不表示已验证 API 或复刻真实商业产品：
+
+- LangChain: https://github.com/langchain-ai/langchain
 - LangGraph: https://github.com/langchain-ai/langgraph
+- Deep Agents: https://github.com/langchain-ai/deepagents
 - MCP Python SDK: https://github.com/modelcontextprotocol/python-sdk
-- A2A: https://github.com/a2aproject/A2A ; Python SDK: https://github.com/a2aproject/a2a-python
 - Langfuse: https://github.com/langfuse/langfuse
-- τ²-bench: https://github.com/sierra-research/tau2-bench （模拟环境、任务状态评测）
 - pgvector: https://github.com/pgvector/pgvector
-- Accio: https://www.accio.com/ （采购业务参考）
+- FastAPI: https://github.com/fastapi/fastapi
+- τ²-bench: https://github.com/sierra-research/tau2-bench （借鉴模拟环境与状态评测思想，不强制引入依赖）
+
+README 中英文：产品定位、数据所有权、架构、无 Docker 快速启动、Golden Demo、数据与评测闭环、真实实验、失败案例与局限。提供 LICENSE（建议 Apache-2.0，先核查依赖/数据许可）、SECURITY.md、.gitignore、lockfile；不提交密钥或真实客户数据。模型与 API 版本实际验证后记录，不写虚假性能提升。可选 Docker/CI/UI 不阻塞核心开源交付。
+
+
+
+新增业务与算法参考入口（仅供设计调研，不宣称已复刻、已运行或证实多 Agent 优势）：
+- RELEX Solutions 促销规划：https://www.relexsolutions.com/solutions/promotion-planning-software/ （商业问题与促销/库存联动）。
+- AWS Samples：https://github.com/aws-samples （零售定价 Agent 示例方向，开发前核对仓库、许可证及实际代码）。
+- OR-Tools：https://github.com/google/or-tools （可选约束优化，不作为 MVP 必须依赖）。
+- 参考项目仅借鉴公开设计；不复制专有数据、服务或未经许可代码。
 
 ## 19. 最终验收清单
 
-- [ ] 单 Agent 能完成简单任务，不强制多 Agent。
-- [ ] 采购主 Agent、Research subagent、两个独立供应商实例真实协作。
-- [ ] MCP 与 A2A 使用实际 SDK，而非普通 REST 冒名。
-- [ ] Deep Agents 规划、技能、文件卸载、上下文隔离均有可观察实例。
-- [ ] 长短期记忆、压缩、删除、用户隔离与恢复均通过测试。
-- [ ] RAG 混合检索、证据引用与专项评测可复现。
-- [ ] Data Hub 支持 Trace、反馈、Bad Case、版本化 Dataset。
-- [ ] Eval Hub 支持确定性校验、judge、批量运行、架构比较、回归。
-- [ ] 无真实支付/订单/合同；所有模拟数据明确标注。
-- [ ] GitHub 干净环境可启动，实际测试与局限性已记录。
+- [ ] 模拟自营电商业务，所有数据固定 seed、无真实客户或竞品爬虫、无外部企业 Agent/A2A。
+- [ ] 单 Agent 覆盖 S1–S6，复杂大促可按需委托三个专业子 Agent；未把简单函数包装为 Agent。
+- [ ] 不设置独立营销策略 Agent；主 Agent 按需加载 promotion_planning Skill、查询历史活动与营销政策，保留促销候选方向、证据与版本依赖；具体价格、数量、预算分配和硬约束由确定性引擎及校验器负责。
+- [ ] 经营指标、筛选、预算、毛利、库存、风险由确定性程序计算，业务库只读。
+- [ ] 统一 Decision Engine 产生无促销基线、三策略与三情景；可复现、库存守恒、独立参考评测、区分不可行与未找到可行方案。
+- [ ] 真实 MCP Client/Server、工具、一个 Resource、一个 Prompt 可运行，权限和故障测试通过。
+- [ ] RAG dense/hybrid、RRF、权限/版本过滤、证据引用及检索评测可复现。
+- [ ] 长短期记忆、压缩、卸载、删除、隔离、重启恢复与报告依赖失效有测试。
+- [ ] Deep Agents Planning、Subagents、Skills、Middleware、Harness 限制、HITL 可观察；旧建议不得确认。
+- [ ] Multi-Agent 独立研究、冲突处理、有限补查、降级、全局预算、快照一致性与最小权限可追踪。
+- [ ] Data Hub 事件、反馈、Bad Case、版本化 Dataset、至少一个真实失败回归闭环。
+- [ ] Eval Hub 规则评测、Runner、报告、架构对照及同 Harness 消融（有凭据时）；LLM Judge 可选；实际执行如实记录。
+- [ ] 8GB Mac 原生无 Docker 低并发运行，真实资源及未验证事项记录。
+- [ ] 无真实交易或自动改价；模拟预测与业务效果限制清楚；无虚假 benchmark。
+- [ ] GitHub 干净环境按 README 可复现，依赖锁定、许可证、安全说明及学习笔记齐全。
 
-最终原则：业务范围固定在采购前决策；技术必须有可运行的业务路径和验证方法。若单 Agent 表现更好，如实报告，而不是增加复杂度证明预设结论。
+最终原则：先证明业务正确，再证明 Agent 有用，最后用评测判断多 Agent 是否值得。大促策略的数值正确性由程序负责，研究和决策解释由 Agent 负责，最终经营决策由人负责。

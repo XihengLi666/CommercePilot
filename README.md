@@ -1,64 +1,54 @@
-# CommercePilot
+# CommercePilot · 电商大促智能决策平台
 
-CommercePilot 是一个模拟企业 IT 设备选型、询价与采购建议的项目。当前版本提供单采购 Agent 和采购工作台，支持自然语言查询模拟商品目录。
+CommercePilot 模拟一家自营数码电商的经营分析与促销决策。当前工作台包含经营总览、运营问答和常规单品直降试算。所有企业和商品数据来自固定种子。
 
-## 快速启动
-
-```bash
-docker compose up -d --build --wait
-```
-
-打开 [采购工作台](http://127.0.0.1:8765/)，点击左侧示例或输入自己的问题。可以试试“3000 元以内适合编程的笔记本”“AI-001 支持多少内存和显存？”或“支持 CUDA、显存至少 12 GB 的工作站”。
-
-默认使用本地规则模型，启动无需模型密钥。目录参考价为合成的单台价格，每条消息独立查询。Compose 默认仅监听本机，首次构建需要下载镜像和 Python 依赖。可通过 [健康检查](http://127.0.0.1:8765/health) 查看存储模式和数据量。
-
-工作台会保存每条查询、回答和当时的商品结果。点「新查询」可另开对话，点左侧「查询记录」可回看，使用记录旁的删除按钮可删除整段。历史通过浏览器 Cookie 归属到当前浏览器。清除该站点的 Cookie 或更换浏览器后，旧记录不会显示。
-
-使用本机 Python 3.12 和 uv 也可启动公开目录，健康检查会显示 `storage: fixtures`：
+## macOS 原生启动
 
 ```bash
+brew install postgresql@18 pgvector
 uv sync --locked
-uv run --locked uvicorn commercepilot.api:create_app --factory --host 127.0.0.1 --port 8765
+sh scripts/retail-db.sh start
+export PGHOST="/tmp/commercepilot-retail-$(id -u)" PGPORT=55433
+uv run --locked python -m commercepilot migrate
+uv run --locked python -m commercepilot seed
+uv run --locked python -m commercepilot health
+uv run --locked uvicorn commercepilot.retail.api:create_app --factory --host 127.0.0.1 --port 8766
 ```
 
-### 配置真实模型
+打开 [运营工作台](http://127.0.0.1:8766/) 或 [API 文档](http://127.0.0.1:8766/docs)。工作台按类目和时间筛选成交、毛利、库存及积压标记。运营 Agent 可用自然语言访问相同指标，直降表单可指定活动窗口、单品毛利下限和排除 SKU。
 
-将 `.env.example` 复制为 `.env`，设置 `COMMERCEPILOT_MODEL` 和 `COMMERCEPILOT_MODEL_API_KEY`。使用其他 OpenAI 兼容服务时，另外设置供应商提供的 `COMMERCEPILOT_MODEL_BASE_URL`。选择支持工具调用的聊天模型，随后运行 `docker compose up -d --wait`。本机进程通过同名环境变量读取配置。页面会显示“模型已配置”，该模式会将查询文本发给配置的模型服务。
+数据库 `commercepilot_retail` 通过私有 Unix socket 访问，数据目录在 `.commercepilot/retail/pgdata`。应用身份可读业务表，运行轨迹单独写入 `observability`。连接已有 PostgreSQL 可设置 `COMMERCEPILOT_RETAIL_ADMIN_DSN` 和 `COMMERCEPILOT_RETAIL_DSN`。
 
-## 可调用接口
-
-| 路径 | 用途 |
-| --- | --- |
-| `GET /health` | 查看运行模式与目录数据量 |
-| `GET /agent/status` | 查看当前模型模式 |
-| `POST /agent/ask` | 提交 `{"message":"AI-001 显存是多少？"}`，返回回答和商品规格 |
-| `POST /conversations/ask` | 发送问题并保存；可附 `conversation_id` 继续当前对话 |
-| `GET /conversations` | 查看当前浏览器的查询记录 |
-| `GET` / `DELETE /conversations/{id}` | 打开或删除一段对话 |
-| `GET /catalog/products?limit=5` | 浏览模拟商品规格 |
-| `GET /catalog/products/AI-001` | 查看指定 SKU 的规格 |
-
-商品、价格、政策和供应商快照均为合成数据。单 Agent 已接入目录工具，供应商询价、报价校验、多轮记忆和 Golden Demo 仍在后续阶段。
-
-## 商品和对话表
-
-Compose 使用数据库 `commercepilot`，商品表为 `public.catalog_product`。表结构在 [001_catalog.sql](migrations/001_catalog.sql)，启动时从 [catalog.json](fixtures/public/catalog.json) 导入商品。页面使用的模拟参考价来自 [reference_prices.json](fixtures/public/reference_prices.json)。
+## CLI 示例
 
 ```bash
-docker compose exec -T postgres psql -U postgres -d commercepilot \
-  -c 'SELECT sku, name, ram_gb, vram_gb FROM public.catalog_product ORDER BY sku LIMIT 10;'
+uv run --locked python -m commercepilot snapshot
+uv run --locked python -m commercepilot metrics --category keyboard --days 30
+uv run --locked python -m commercepilot ask '最近30天键盘销量和库存怎么样？'
+uv run --locked python -m commercepilot promotion --category keyboard \
+  --budget-cents 2000000 --start 2026-11-05 --campaign-days 7 --discount 10 --exclude KEY-D
 ```
 
-对话和查询结果分别存入 `query_conversation` 与 `query_turn`。Compose 启动时为已有数据库卷应用历史表迁移。本机文件模式使用 `.commercepilot/history.sqlite3` 保存对话，可用 `COMMERCEPILOT_HISTORY_PATH` 指定其他位置。
+默认用本地演示模型。配置 `COMMERCEPILOT_MODEL`、`COMMERCEPILOT_MODEL_API_KEY`，以及兼容端点所需的 `COMMERCEPILOT_MODEL_BASE_URL`，即可启用云端工具调用。真实模型负责选择受限工具，SQL 和直降校验负责数值。启用时查询文本会发送至配置的模型服务。
 
-## 开发与停止
+直降草稿按全额兑换占用补贴预算，校验单品政策毛利、活动期限和安全库存。草稿仅用于观察结果。组合毛利、缺货情景、三策略和大促优化属于后续阶段。
+
+## 验证与停止
 
 ```bash
-uv run --locked pytest
-uv run --locked ruff check .
-docker compose down
+uv run --locked pytest -q
+uv run --locked ruff check src tests
 ```
 
-`docker compose down` 保留数据库卷。初始化脚本只在创建空卷时运行，修改本地口令后已有卷的角色密码需在 PostgreSQL 中同步更新。
+真实 SQL 集成测试使用独立数据库。首次测试前创建专用数据库并配置连接。
 
-规格与验收见 [项目规格](PROJECT_SPEC.md) 和 [交付进度](docs/PROGRESS.md)。
+```bash
+"$(brew --prefix postgresql@18)/bin/createdb" commercepilot_retail_test
+export COMMERCEPILOT_RETAIL_TEST_ADMIN_DSN='dbname=commercepilot_retail_test'
+export COMMERCEPILOT_RETAIL_TEST_DSN='dbname=commercepilot_retail_test user=commercepilot_retail_app'
+uv run --locked pytest -q
+```
+
+退出 API 使用 Ctrl+C。停止原生 PostgreSQL 用 `sh scripts/retail-db.sh stop`。
+
+[V4.1 完整规格](PROJECT_SPEC.md) · [交付进度](docs/PROGRESS.md)

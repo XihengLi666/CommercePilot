@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#14251f">
+  <title>CommercePilot · 电商大促决策</title>
+  <link rel="stylesheet" href="/assets/operations.css">
+  <script type="module" src="/assets/operations.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">◈</span><span>CommercePilot<small>电商大促决策平台</small></span></a>
+    <nav class="main-nav" aria-label="工作台导航">
+      <button type="button" data-view="overview" aria-pressed="true"><span aria-hidden="true">▥</span> 经营总览</button>
+      <button type="button" data-view="assistant" aria-pressed="false"><span aria-hidden="true">◇</span> 运营问答</button>
+      <button type="button" data-view="promotion" aria-pressed="false"><span aria-hidden="true">％</span> 直降试算</button>
+    </nav>
+    <div class="sidebar-footer"><span class="status-dot" aria-hidden="true"></span><span>固定种子模拟数据</span><a href="/docs">API 文档 ↗</a></div>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <div><p class="eyebrow">运营工作台</p><h1 id="page-title">经营总览</h1></div>
+      <div class="snapshot-label"><span class="status-dot" aria-hidden="true"></span><span id="snapshot-label">正在读取快照</span></div>
+    </header>
+
+    <section id="page-overview" class="page" aria-labelledby="page-title">
+      <form id="analysis-filters" class="filters">
+        <label>商品类目<select id="overview-category" name="category">
+          <option value="">全部类目</option><option value="laptop">笔记本</option>
+          <option value="monitor">显示器</option><option value="phone">手机</option><option value="keyboard">键盘</option>
+        </select></label>
+        <label>观察窗口<select id="overview-days" name="days">
+          <option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option>
+          <option value="60">最近 60 天</option><option value="90">最近 90 天</option>
+        </select></label>
+        <button class="secondary" type="submit">应用筛选</button>
+        <p id="overview-status" class="filter-status" role="status">正在读取经营指标…</p>
+      </form>
+
+      <div class="kpis" id="kpis" aria-label="经营关键指标" aria-live="polite">
+        <article class="kpi"><span>成交销量</span><strong>—</strong></article>
+        <article class="kpi"><span>成交销售额</span><strong>—</strong></article>
+        <article class="kpi"><span>成交毛利率</span><strong>—</strong></article>
+        <article class="kpi"><span>可售库存</span><strong>—</strong></article>
+      </div>
+
+      <div class="analytics">
+        <section class="panel trend">
+          <header class="panel-header"><div><h2>成交销量趋势</h2><p id="trend-period">按上海业务日统计</p></div><span class="legend">日销量</span></header>
+          <div id="trend-chart" class="trend-chart" aria-label="按日的成交销量"></div>
+          <div id="trend-labels" class="trend-labels" aria-hidden="true"></div>
+        </section>
+        <section class="panel">
+          <header class="panel-header"><div><h2>库存关注</h2><p>销量下滑积压与零销量风险</p></div><span class="count" id="candidate-count">—</span></header>
+          <ul id="candidate-list" class="candidate-list"><li class="quiet">正在读取数据…</li></ul>
+          <button class="secondary full" type="button" id="open-promotion">去试算直降 <span aria-hidden="true">↗</span></button>
+        </section>
+      </div>
+
+      <section class="panel">
+        <header class="panel-header"><div><h2>商品经营明细</h2><p id="table-caption">按本期销量排序</p></div></header>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">商品</th><th scope="col">类目</th><th scope="col">本期销量</th><th scope="col">环比</th><th scope="col">销售额</th><th scope="col">可售库存</th><th scope="col">库存天数</th></tr></thead>
+          <tbody id="product-table"></tbody>
+        </table></div>
+      </section>
+    </section>
+
+    <section id="page-assistant" class="page" hidden aria-labelledby="page-title">
+      <div class="split">
+        <section class="panel conversation">
+          <header class="panel-header"><div><h2>运营 Agent</h2><p id="agent-mode">正在读取模型模式</p></div></header>
+          <div class="messages" id="messages" role="log" aria-live="polite">
+            <p class="message assistant">可以问我成交、库存、政策或竞品价，也可以发起常规单品直降试算。</p>
+          </div>
+          <form id="ask-form" class="ask-form">
+            <label for="question" class="sr-only">经营问题</label>
+            <textarea id="question" name="question" required maxlength="500" rows="2" placeholder="输入一个经营问题"></textarea>
+            <button class="primary" type="submit">发送</button>
+          </form>
+        </section>
+        <aside class="panel side">
+          <header class="panel-header"><div><h2>查询示例</h2><p>每条消息独立查询</p></div></header>
+          <button class="example" type="button">最近 30 天键盘销量、库存和政策怎么样？</button>
+          <button class="example" type="button">MON-B 显示器的销量和竞品价格</button>
+          <button class="example" type="button">键盘积压直降，预算 2 万元</button>
+        </aside>
+      </div>
+    </section>
+
+    <section id="page-promotion" class="page" hidden aria-labelledby="page-title">
+      <div class="split promotion-layout">
+        <section class="panel">
+          <header class="panel-header"><div><h2>单品直降条件</h2><p>按全额兑换预留直降补贴</p></div></header>
+          <form id="promotion-form" class="promotion-form">
+            <label>商品类目<select name="category" id="promotion-category">
+              <option value="">全部类目</option><option value="laptop">笔记本</option>
+              <option value="monitor">显示器</option><option value="phone">手机</option><option value="keyboard">键盘</option>
+            </select></label>
+            <label>补贴预算（元）<input name="budget" required type="number" min="0.01" max="1000000000" step="0.01" value="20000"></label>
+            <label>活动开始日<input id="campaign-start" required name="start" type="date"></label>
+            <label>持续天数<input name="duration" required type="number" min="1" max="366" step="1" value="7"></label>
+            <label>直降折扣<select name="discount"><option value="500">5%</option><option value="1000" selected>10%</option><option value="1500">15%</option><option value="2000">20%</option></select></label>
+            <label>单品毛利下限（%，可选）<input name="margin" type="number" min="0" max="100" step="0.01" placeholder="按公司政策"></label>
+            <label>排除 SKU<input name="exclude" maxlength="400" placeholder="例如 KEY-D，MON-B"></label>
+            <button class="primary full" type="submit">生成试算草稿</button>
+            <p class="quiet" id="promotion-status" role="status"></p>
+          </form>
+        </section>
+        <section class="panel">
+          <header class="panel-header"><div><h2>直降草稿</h2><p>预算、可售库存和单品毛利校验</p></div></header>
+          <div id="promotion-result" class="promotion-result" aria-live="polite"><p class="quiet">填写条件后生成试算结果。</p></div>
+        </section>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
