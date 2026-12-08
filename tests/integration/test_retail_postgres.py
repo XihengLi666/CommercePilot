@@ -3,12 +3,14 @@ import os
 import sys
 from datetime import date
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from mcp import StdioServerParameters
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
 from commercepilot.retail import database
 from commercepilot.retail.api import create_app
@@ -427,3 +429,310 @@ def test_m3_filters_future_private_evidence_and_blocks_conflicting_policy(native
                 conn.execute(
                     "DELETE FROM business.knowledge_documents WHERE doc_id = %s", (doc_id,)
                 )
+
+
+def _owner_headers(client):
+    response = client.post("/sessions")
+    assert response.status_code == 201
+    return {"Authorization": f"Bearer {response.json()['token']}"}
+
+
+def _thread(client, headers):
+    response = client.post("/threads", headers=headers)
+    assert response.status_code == 201
+    return response.json()["thread_id"]
+
+
+def _send(client, headers, thread_id, **payload):
+    response = client.post(f"/threads/{thread_id}/messages", headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _confirm(client, headers, result, approved=True):
+    return client.post(
+        f"/runs/{result['run_id']}/confirm",
+        headers=headers,
+        json={
+            "proposal_id": result["proposal"]["proposal_id"],
+            "requirements_version": result["requirements_version"],
+            "approved": approved,
+        },
+    )
+
+
+def test_m4_checkpoint_revision_approval_and_idempotence(native_database):
+    admin, app = native_database
+    database.seed(admin)
+    ingest_knowledge(admin, SNAPSHOT_ID)
+    with TestClient(create_app(app)) as client:
+        assert client.post("/threads").status_code == 401
+        headers = _owner_headers(client)
+        thread_id = _thread(client, headers)
+        partial = _send(client, headers, thread_id, message="规划双十一跨品类大促")
+        assert partial["status"] == "needs_input"
+        first = _send(client, headers, thread_id, message="预算50万元，整体毛利至少15%")
+        assert first["status"] == "awaiting_confirmation"
+        assert first["requirements_version"] == 1
+        scenarios = client.get(f"/runs/{first['run_id']}/scenarios", headers=headers).json()
+        assert len(scenarios["baseline"]) == 3 and set(scenarios["strategies"]) == {
+            "growth",
+            "balanced",
+            "profit",
+        }
+
+    with TestClient(create_app(app)) as client:
+        path = f"/threads/{thread_id}"
+        restored = client.get(path, headers=headers).json()
+        assert (
+            restored["pending"] == first["proposal"]
+            and restored["requirements"]["budget_cents"] == 50_000_000
+        )
+        assert restored["requirements"]["min_portfolio_margin_bps"] == 1500
+
+        message_id = str(uuid4())
+        revised = _send(
+            client, headers, thread_id, message_id=message_id, message="预算降至35万元，排除 KEY-D"
+        )
+        assert revised["requirements_version"] == 2
+        assert revised["status"] == "awaiting_confirmation"
+        assert len(revised["report_refs"]) == 4
+        assert all(ref["action"] == "reused" for ref in revised["report_refs"])
+        assert [span["tool"] for span in revised["tool_spans"]] == ["optimize_campaign"]
+        assert (
+            _send(
+                client,
+                headers,
+                thread_id,
+                message_id=message_id,
+                message="预算降至35万元，排除 KEY-D",
+            )
+            == revised
+        )
+        assert (
+            client.post(
+                f"{path}/messages",
+                headers=headers,
+                json={
+                    "revision": {"budget_cents": 24_000_000, "expected_requirements_version": 1},
+                },
+            ).status_code
+            == 409
+        )
+
+        artifact = client.get(f"/runs/{revised['run_id']}/artifact", headers=headers).json()
+        assert artifact["request"]["budget_cents"] == 35_000_000
+        assert artifact["request"]["excluded_skus"] == ["KEY-D"]
+        assert all(
+            "KEY-D" not in {item["sku"] for item in strategy["proposal"]["items"]}
+            and strategy["max_subsidy_cents"] <= 35_000_000
+            for strategy in artifact["strategies"].values()
+        )
+        assert _confirm(client, headers, first).status_code == 409
+        assert (
+            client.get(f"/runs/{first['run_id']}", headers=headers).json()["status"]
+            == "invalidated"
+        )
+
+        read_only = _send(client, headers, thread_id, message="最近30天键盘销量和库存")
+        assert (
+            read_only["status"] == "ok"
+            and "proposal" in read_only
+            and read_only["proposal"] is None
+        )
+        assert client.get(path, headers=headers).json()["pending"] == revised["proposal"]
+        confirmed = _confirm(client, headers, revised)
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()["status"] == "approved"
+        assert _confirm(client, headers, revised).json() == confirmed.json()
+        assert _confirm(client, headers, revised, approved=False).status_code == 409
+        replay = _send(client, headers, thread_id, message="复盘本次活动")
+        assert replay["status"] == "ok" and replay["tool"] == "review_campaign"
+        actual = client.get(f"/runs/{replay['run_id']}/artifact", headers=headers).json()
+        assert actual["plan_input_hash"] == artifact["input_hash"]
+        assert actual["requirements_version"] == 2
+
+
+def test_m4_native_store_context_compression_and_owner_isolation(native_database, monkeypatch):
+    admin, app = native_database
+    database.seed(admin)
+    ingest_knowledge(admin, SNAPSHOT_ID)
+    monkeypatch.setenv("COMMERCEPILOT_SUMMARY_TRIGGER_TOKENS", "64")
+    with TestClient(create_app(app)) as client:
+        alice = _owner_headers(client)
+        bob = _owner_headers(client)
+        path = "/memory/preferences"
+        assert client.patch(path, headers=alice, json={"budget_cents": 1}).status_code == 422
+        prefs = client.patch(
+            path, headers=alice, json={"category": "keyboard", "primary_metric": "revenue"}
+        )
+        assert prefs.json()["category"]["value"] == "keyboard"
+        assert client.get(path, headers=bob).json() == {}
+        first_thread = _thread(client, alice)
+        prior = _send(client, alice, first_thread, message="最近30天销量和库存")
+        assert prior["facts"]["units"] == 482 and prior["highlight"]["metric"] == "revenue_cents"
+
+        thread_id = _thread(client, alice)
+        current = _send(
+            client,
+            alice,
+            thread_id,
+            requirements={
+                "as_of": "2026-10-31",
+                "campaign_start": "2026-11-05",
+                "campaign_days": 7,
+                "categories": ["monitor"],
+                "budget_cents": 35_000_000,
+                "min_portfolio_margin_bps": 1500,
+                "excluded_skus": ["MON-B"],
+                "objective_profile": "profit",
+            },
+        )
+        assert current["status"] == "awaiting_confirmation"
+        protected = client.get(f"/threads/{thread_id}", headers=alice).json()["requirements"]
+        assert protected["categories"] == ["monitor"] and protected["objective_profile"] == "profit"
+        for route in (
+            f"/threads/{thread_id}",
+            f"/runs/{current['run_id']}",
+            f"/runs/{current['run_id']}/artifact",
+            f"/runs/{current['run_id']}/reports",
+            f"/runs/{current['run_id']}/scenarios",
+        ):
+            assert client.get(route, headers=bob).status_code == 404
+        assert _confirm(client, bob, current).status_code == 404
+
+        compressed = []
+        for _ in range(3):
+            result = _send(
+                client,
+                alice,
+                thread_id,
+                message="最近30天键盘销量和库存。" + "请查看经营指标。" * 32,
+            )
+            if result.get("memory"):
+                compressed.append(result)
+        assert compressed and all(
+            row["memory"]["after_tokens_approx"] < row["memory"]["before_tokens_approx"]
+            for row in compressed
+        )
+        state = client.get(f"/threads/{thread_id}", headers=alice).json()
+        assert state["requirements"] == protected and state["pending"] == current["proposal"]
+        assert state["requirements"]["excluded_skus"] == ["MON-B"]
+        assert state["requirements"]["budget_cents"] == 35_000_000
+
+        deleted = client.delete(path + "?key=category", headers=alice).json()
+        assert "category" not in deleted
+        newer = _thread(client, alice)
+        assert _send(client, alice, newer, message="最近30天销量和库存")["facts"]["units"] > 482
+        assert "category" not in client.get(path, headers=alice).json()
+
+    with database.connect(admin) as conn:
+        kinds = {
+            entry["event_type"]
+            for entry in conn.execute(
+                "SELECT event_type FROM observability.run_events WHERE run_id = %s",
+                (compressed[-1]["trace_id"],),
+            )
+        }
+        assert {"memory.summarized", "memory.offloaded"} <= kinds
+        assert (
+            conn.execute(
+                "SELECT pg_column_size(payload) AS size FROM app.workflow_artifacts "
+                "WHERE artifact_id = %s",
+                (current["artifact_ref"],),
+            ).fetchone()["size"]
+            > 1000
+        )
+
+
+def test_m4_direct_discount_rejection_blocks_late_approval(native_database):
+    admin, app = native_database
+    database.seed(admin)
+    with TestClient(create_app(app)) as client:
+        headers = _owner_headers(client)
+        thread_id = _thread(client, headers)
+        draft = _send(client, headers, thread_id, message="键盘直降 10%，预算 2 万元")
+        assert draft["status"] == "awaiting_confirmation"
+        assert draft["proposal"]["kind"] == "direct_discount"
+        rejected = _confirm(client, headers, draft, approved=False)
+        assert rejected.status_code == 200 and rejected.json()["status"] == "rejected"
+        assert _confirm(client, headers, draft).status_code == 409
+
+
+def test_m4_inventory_refresh_rebinds_only_unchanged_evidence(native_database):
+    base_admin, base_app = native_database
+    dbname = "commercepilot_m4_" + uuid4().hex[:12]
+    admin, app = (make_conninfo(dsn, dbname=dbname) for dsn in (base_admin, base_app))
+    with psycopg.connect(base_admin, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
+        try:
+            database.migrate(admin)
+            database.seed(admin)
+            ingest_knowledge(admin, SNAPSHOT_ID)
+            with TestClient(create_app(app)) as client:
+                headers = _owner_headers(client)
+                thread_id = _thread(client, headers)
+                old = _send(
+                    client,
+                    headers,
+                    thread_id,
+                    message="双十一跨品类大促，预算50万元，整体毛利至少15%",
+                )
+                update = database.seed(admin, inventory_revision=True)
+                assert not database.seed(admin, inventory_revision=True)["inserted"]
+                blocked = _confirm(client, headers, old)
+                assert blocked.status_code == 409 and "快照" in blocked.json()["detail"]
+                refreshed = _send(
+                    client,
+                    headers,
+                    thread_id,
+                    revision={
+                        "refresh_snapshot": True,
+                        "expected_requirements_version": 1,
+                    },
+                )
+                assert refreshed["status"] == "awaiting_confirmation"
+                assert refreshed["snapshot_id"] == update["snapshot_id"]
+                assert refreshed["requirements_version"] == 2
+                refs = {ref["domain"]: ref for ref in refreshed["report_refs"]}
+                assert {domain: ref["action"] for domain, ref in refs.items()} == {
+                    "business": "rebound",
+                    "market": "rebound",
+                    "supply": "computed",
+                    "marketing": "rebound",
+                }
+                assert {ref["snapshot_id"] for ref in refs.values()} == {update["snapshot_id"]}
+                assert (
+                    len({ref["rebound_from"] for ref in refs.values() if ref["rebound_from"]}) == 3
+                )
+                reports = client.get(f"/runs/{refreshed['run_id']}/reports", headers=headers).json()
+                supply = next(
+                    row["report"]["facts"] for row in reports if row["domain"] == "supply"
+                )
+                assert (
+                    next(item["available_qty"] for item in supply if item["sku"] == "LAP-A") == 30
+                )
+                artifact = client.get(
+                    f"/runs/{refreshed['run_id']}/artifact", headers=headers
+                ).json()
+                assert (
+                    artifact["research"]["historical_promotions"]["snapshot_id"]
+                    == update["snapshot_id"]
+                )
+                assert [span["tool"] for span in refreshed["tool_spans"]] == ["optimize_campaign"]
+
+                with database.connect(admin) as documents:
+                    documents.execute(
+                        """
+                        INSERT INTO business.knowledge_documents
+                        (snapshot_id, doc_id, version, domain, title, body, effective_at,
+                         checksum, source_uri)
+                        VALUES (%s, 'marketing__m4_conflict', 1, 'marketing', '政策条款',
+                                %s, %s, 'test', 'fixture://m4-conflict')
+                        """,
+                        (update["snapshot_id"], "最低单品毛利率为 10%。", AS_OF),
+                    )
+                conflict = _confirm(client, headers, refreshed)
+                assert conflict.status_code == 409 and "政策" in conflict.json()["detail"]
+        finally:
+            conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))

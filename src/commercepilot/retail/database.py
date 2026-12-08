@@ -23,6 +23,8 @@ from commercepilot.retail.fixtures import (
 APP_DSN = "dbname=commercepilot_retail user=commercepilot_retail_app"
 ADMIN_DSN = "dbname=commercepilot_retail"
 MIGRATION_ROOT = Path("migrations/retail")
+INVENTORY_REVISION_ID = f"{SNAPSHOT_ID}-inventory-v2"
+SNAPSHOT_LOCK = 2026120940
 logger = logging.getLogger(__name__)
 
 
@@ -50,7 +52,34 @@ def migrate(dsn: str) -> dict:
             raise FileNotFoundError(f"找不到零售数据库迁移：{MIGRATION_ROOT}")
         for migration in migrations:
             conn.execute(migration.read_text(encoding="utf-8"))
-        return database_health(conn)
+        health = database_health(conn)
+    setup_workflow_storage(dsn)
+    return health
+
+
+def workflow_connection(dsn: str):
+    return psycopg.connect(
+        dsn,
+        connect_timeout=5,
+        row_factory=dict_row,
+        autocommit=True,
+        options="-c search_path=app,public",
+    )
+
+
+def setup_workflow_storage(dsn: str) -> None:
+    from langgraph.checkpoint.postgres import PostgresSaver
+    from langgraph.store.postgres import PostgresStore
+
+    with workflow_connection(dsn) as conn:
+        PostgresSaver(conn).setup()
+        PostgresStore(conn).setup()
+        conn.execute(
+            """
+            GRANT SELECT, INSERT, UPDATE, DELETE ON app.checkpoints, app.checkpoint_blobs,
+                app.checkpoint_writes, app.store TO commercepilot_retail_app
+            """
+        )
 
 
 def database_health(conn) -> dict:
@@ -63,17 +92,30 @@ def database_health(conn) -> dict:
     ).fetchone()
 
 
-def seed(dsn: str, directory: Path = Path("fixtures/retail")) -> dict:
+def seed(
+    dsn: str,
+    directory: Path = Path("fixtures/retail"),
+    *,
+    inventory_revision: bool = False,
+) -> dict:
     tables = build_fixture(directory)
+    snapshot_id = INVENTORY_REVISION_ID if inventory_revision else SNAPSHOT_ID
+    versions = {**COMPONENT_VERSIONS, "inventory": 2} if inventory_revision else COMPONENT_VERSIONS
+    if inventory_revision:
+        tables["inventory_snapshots"] = [
+            ("LAP-A", AS_OF, 30, 3, 2) if row[:2] == ("LAP-A", AS_OF) else row
+            for row in tables["inventory_snapshots"]
+        ]
     checksum = content_hash(
         {
-            "snapshot_id": SNAPSHOT_ID,
-            "component_versions": COMPONENT_VERSIONS,
+            "snapshot_id": snapshot_id,
+            "component_versions": versions,
             "seed": SEED,
             "tables": tables,
         }
     )
     with connect(dsn) as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (SNAPSHOT_LOCK,))
         result = conn.execute(
             """
             INSERT INTO business.business_snapshots
@@ -81,12 +123,12 @@ def seed(dsn: str, directory: Path = Path("fixtures/retail")) -> dict:
             VALUES (%s, %s, %s, %s, %s, %s, true)
             ON CONFLICT (snapshot_id) DO NOTHING RETURNING snapshot_id
             """,
-            (SNAPSHOT_ID, AS_OF, VERSION, Jsonb(COMPONENT_VERSIONS), SEED, checksum),
+            (snapshot_id, AS_OF, VERSION, Jsonb(versions), SEED, checksum),
         ).fetchone()
         if result is None:
             current = conn.execute(
                 "SELECT checksum FROM business.business_snapshots WHERE snapshot_id = %s",
-                (SNAPSHOT_ID,),
+                (snapshot_id,),
             ).fetchone()
             if current["checksum"] != checksum:
                 raise ValueError("同一快照 ID 的内容有变化，请升级 fixture 版本后再导入。")
@@ -99,9 +141,32 @@ def seed(dsn: str, directory: Path = Path("fixtures/retail")) -> dict:
                 with conn.cursor().copy(command) as copy:
                     for row in tables[name]:
                         copy.write_row(
-                            (SNAPSHOT_ID, *(Jsonb(v) if isinstance(v, dict) else v for v in row))
+                            (snapshot_id, *(Jsonb(v) if isinstance(v, dict) else v for v in row))
                         )
-    return {"snapshot_id": SNAPSHOT_ID, "checksum": checksum, "inserted": result is not None}
+        if inventory_revision:
+            conn.execute(
+                """
+                INSERT INTO app.knowledge_chunks
+                SELECT %s, doc_id, version, chunk_index, embedding_model, body,
+                       checksum, lexemes, embedding, owner_id
+                FROM app.knowledge_chunks WHERE snapshot_id = %s
+                ON CONFLICT DO NOTHING
+                """,
+                (snapshot_id, SNAPSHOT_ID),
+            )
+    return {"snapshot_id": snapshot_id, "checksum": checksum, "inserted": result is not None}
+
+
+def latest_snapshot(conn) -> dict:
+    row = conn.execute(
+        """
+        SELECT * FROM business.business_snapshots WHERE synthetic
+        ORDER BY as_of DESC, (component_versions->>'inventory')::int DESC, snapshot_id DESC LIMIT 1
+        """
+    ).fetchone()
+    if row is None:
+        raise LookupError("找不到经营快照，请先导入样本。")
+    return row
 
 
 def read_snapshot(conn, snapshot_id: str) -> dict:

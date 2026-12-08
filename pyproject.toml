@@ -13,6 +13,7 @@ dependencies = [
     "langchain-core>=1.9,<2",
     "langchain-openai>=1.8,<2",
     "langgraph>=1.2,<2",
+    "langgraph-checkpoint-postgres==3.2.1",
     "mcp==1.30.0",
     "openai>=3,<4",
     "psycopg[binary]>=3.2,<4",

@@ -59,9 +59,32 @@ uv run --locked python -m commercepilot ask '复盘双十一大促，预算50万
 uv run --locked python -m commercepilot rag-eval
 ```
 
-`mcp-smoke` 会启动 stdio 子进程，验证经营查询工具、版本化政策资源和活动研究 Prompt。大促问答会返回历史活动、政策证据和三种策略。复盘用同一冻结输入及固定种子的隔离需求重放，比较计划指标与模拟执行结果。提案和复盘输入当前由命令显式提供，跨会话修订安排在 M4。
+`mcp-smoke` 会启动 stdio 子进程，验证经营查询工具、版本化政策资源和活动研究 Prompt。大促问答会返回历史活动、政策证据和三种策略。复盘用同一冻结输入及固定种子的隔离需求重放，比较计划指标与模拟执行结果。
 
 默认通过本地固定中文 n-gram 向量运行 dense／hybrid 检索。要使用兼容云端 Embedding API，配置 `.env.example` 中的 `COMMERCEPILOT_EMBEDDING_*` 环境变量并重跑 `knowledge-ingest`，然后以同一配置启动 API 或运行 CLI。云模式会发送模拟知识内容和检索查询。评测输出 Recall@5、MRR、引用校验、无答案及延迟。[M3 学习笔记](docs/learning/05-mcp-rag-baseline.md)
+
+## M4 动态修订与人工确认
+
+升级已有数据库时先运行 `uv sync --locked` 和 `uv run --locked python -m commercepilot migrate`，再启动 FastAPI。以下命令使用 `curl` 和 `jq`，从干净的基础快照生成草稿、修订和确认。
+
+```bash
+BASE=http://127.0.0.1:8766
+TOKEN=$(curl -fsS -X POST "$BASE/sessions" | jq -er .token)
+AUTH="Authorization: Bearer $TOKEN"
+THREAD=$(curl -fsS -X POST "$BASE/threads" -H "$AUTH" | jq -er .thread_id)
+FIRST=$(curl -fsS "$BASE/threads/$THREAD/messages" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"message":"双十一跨品类大促，预算50万元，整体毛利至少15%"}')
+REVISED=$(curl -fsS "$BASE/threads/$THREAD/messages" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"message":"预算降至35万元，排除 KEY-D"}')
+printf '%s\n' "$REVISED" | jq '{status, requirements_version, proposal, report_refs}'
+RUN=$(printf '%s' "$REVISED" | jq -er .run_id)
+CONFIRM=$(printf '%s' "$REVISED" | jq -c '{proposal_id: .proposal.proposal_id, requirements_version}')
+curl -fsS "$BASE/runs/$RUN/confirm" -H "$AUTH" -H 'Content-Type: application/json' -d "$CONFIRM"
+```
+
+持有同一令牌可以在服务重启后继续会话。修订也可传入 `revision` 对象和 `expected_requirements_version`。`GET /runs/{run_id}/reports` 和 `/scenarios` 分别读取研究报告和模拟情景；`GET /threads/{thread_id}` 读取结构化需求及待确认提案。在对话里发送「复盘本次活动」可对当前冻结计划做模拟复盘。确认接口只记录本地草稿的审批结果。
+
+`GET`、`PATCH` 和 `DELETE /memory/preferences` 管理同一令牌的跨会话偏好，例如 `{"category":"keyboard"}`，删除用 `?key=category`。通过 `COMMERCEPILOT_SUMMARY_TRIGGER_TOKENS` 可调节摘要阈值，默认 1800 个估算 token。隔离实验中可运行 `uv run --locked python -m commercepilot seed-inventory-revision` 启用新的库存样本，再发送 `{"revision":{"refresh_snapshot":true}}` 看报告重新绑定。该命令会改变持久工作流后续读取的活动快照。[M4 学习笔记](docs/learning/06-persistent-revision.md)
 
 ## 验证与停止
 

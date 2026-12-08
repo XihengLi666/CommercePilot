@@ -60,13 +60,19 @@ def _checked(action: Callable[[], dict]) -> Result:
         return {"error": {"code": "UNAVAILABLE", "message": "经营数据库或向量服务不可用。"}}
 
 
-def create_server(dsn: str, role: str, owner: str | None) -> FastMCP:
+def create_server(
+    dsn: str,
+    role: str,
+    owner: str | None,
+    snapshot_id: str = SNAPSHOT_ID,
+    cutoff: date = AS_OF,
+) -> FastMCP:
     server = FastMCP("CommercePilot", log_level="WARNING")
     operations = role == "operations"
     domains = knowledge.DOMAINS if operations else ("business",)
 
     def metrics(scope: AnalysisScope) -> dict:
-        return operating_metrics(dsn, scope, SNAPSHOT_ID)
+        return operating_metrics(dsn, scope, snapshot_id)
 
     def metric_rows(scope: AnalysisScope, fields: tuple[str, ...]) -> dict:
         output = metrics(scope)
@@ -95,7 +101,7 @@ def create_server(dsn: str, role: str, owner: str | None) -> FastMCP:
     def retrieve_knowledge(
         query: Query,
         doc_type: knowledge.Domain | None = None,
-        as_of: date = AS_OF,
+        as_of: date = cutoff,
         top_k: Annotated[int, Field(ge=1, le=10)] = 5,
         mode: knowledge.RetrievalMode = "hybrid",
     ) -> Result:
@@ -106,7 +112,7 @@ def create_server(dsn: str, role: str, owner: str | None) -> FastMCP:
                 raise PermissionError("当前 MCP 角色无法访问该知识领域。")
             return knowledge.retrieve(
                 dsn,
-                SNAPSHOT_ID,
+                snapshot_id,
                 as_of,
                 query,
                 domains=(doc_type,) if doc_type else domains,
@@ -146,11 +152,11 @@ def create_server(dsn: str, role: str, owner: str | None) -> FastMCP:
                            list_price_cents, unit_cost_cents, version
                     FROM business.products WHERE snapshot_id = %s AND sku = %s AND active
                     """,
-                    (SNAPSHOT_ID, sku),
+                    (snapshot_id, sku),
                 ).fetchone()
                 if not row:
                     raise LookupError("快照内未找到该商品。")
-                return {"snapshot_id": SNAPSHOT_ID, **row}
+                return {"snapshot_id": snapshot_id, **row}
 
         return _checked(read)
 
@@ -181,7 +187,7 @@ def create_server(dsn: str, role: str, owner: str | None) -> FastMCP:
                     WHERE snapshot_id = %s AND observed_at <= %s AND sku = ANY(%s)
                     ORDER BY expected_arrival, po_id LIMIT 60
                     """,
-                    (SNAPSHOT_ID, AS_OF, [row["sku"] for row in rows["items"]]),
+                    (snapshot_id, cutoff, [row["sku"] for row in rows["items"]]),
                 ).fetchall()
             return rows
 
@@ -206,27 +212,27 @@ def create_server(dsn: str, role: str, owner: str | None) -> FastMCP:
                       AND p.category = ANY(COALESCE(%s, ARRAY[p.category]))
                     ORDER BY h.end_at DESC, h.campaign_id LIMIT %s
                     """,
-                    (SNAPSHOT_ID, AS_OF + timedelta(days=1), categories, limit),
+                    (snapshot_id, cutoff + timedelta(days=1), categories, limit),
                 ).fetchall()
-            return {"snapshot_id": SNAPSHOT_ID, "items": entries}
+            return {"snapshot_id": snapshot_id, "items": entries}
 
         return _checked(read)
 
     @server.tool()
     def draft_direct_discount(request: PromotionRequest) -> Result:
         """Calculate a regular markdown draft with warehouse and policy limits."""
-        return _checked(lambda: preview_promotion(dsn, request))
+        return _checked(lambda: preview_promotion(dsn, request, snapshot_id))
 
     @server.tool()
     def optimize_campaign(request: CampaignRequest) -> Result:
         """Generate validated local campaign drafts for three profiles."""
 
         def calculate():
-            snapshot = load_campaign_snapshot(dsn, SNAPSHOT_ID, request)
+            snapshot = load_campaign_snapshot(dsn, snapshot_id, request)
             if snapshot.policy:
                 conflicts = knowledge.policy_conflicts(
                     dsn,
-                    SNAPSHOT_ID,
+                    snapshot_id,
                     request.as_of,
                     asdict(snapshot.policy),
                     owner=owner,
@@ -234,15 +240,15 @@ def create_server(dsn: str, role: str, owner: str | None) -> FastMCP:
                 if conflicts:
                     return {
                         "status": "needs_review",
-                        "snapshot_id": SNAPSHOT_ID,
+                        "snapshot_id": snapshot_id,
                         "conflicts": conflicts,
                     }
-            return run_campaign(dsn, SNAPSHOT_ID, request)
+            return run_campaign(dsn, snapshot_id, request)
 
         return _checked(calculate)
 
     def validate(request: CampaignRequest, items: OfferList):
-        snapshot = load_campaign_snapshot(dsn, SNAPSHOT_ID, request)
+        snapshot = load_campaign_snapshot(dsn, snapshot_id, request)
         proposal = Proposal(
             request.request_id,
             snapshot.snapshot_id,
@@ -267,14 +273,14 @@ def create_server(dsn: str, role: str, owner: str | None) -> FastMCP:
     @server.tool()
     def replay_campaign(request: CampaignRequest) -> Result:
         """Compare the base campaign plan with isolated synthetic replay."""
-        return _checked(lambda: review_campaign(dsn, SNAPSHOT_ID, request))
+        return _checked(lambda: review_campaign(dsn, snapshot_id, request))
 
     @server.resource(POLICY_URI)
     def promotion_policy() -> str:
         with connect(dsn) as conn:
-            policy = active_policy(conn, SNAPSHOT_ID, AS_OF, AS_OF + timedelta(days=1))
+            policy = active_policy(conn, snapshot_id, cutoff, cutoff + timedelta(days=1))
         return json.dumps(
-            jsonable_encoder({"snapshot_id": SNAPSHOT_ID, "policy": policy}), ensure_ascii=False
+            jsonable_encoder({"snapshot_id": snapshot_id, "policy": policy}), ensure_ascii=False
         )
 
     @server.prompt(name=PROMPT_NAME)
@@ -292,6 +298,8 @@ def main():
         app_dsn(),
         os.getenv("COMMERCEPILOT_MCP_ROLE", "operations"),
         os.getenv("COMMERCEPILOT_MCP_OWNER"),
+        os.getenv("COMMERCEPILOT_MCP_SNAPSHOT_ID", SNAPSHOT_ID),
+        date.fromisoformat(os.getenv("COMMERCEPILOT_MCP_AS_OF", AS_OF.isoformat())),
     )
     server.run(transport="stdio")
 

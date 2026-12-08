@@ -2,10 +2,12 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
+from uuid import UUID
 
 import psycopg
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from langgraph.errors import GraphRecursionError
 from openai import APIError
@@ -15,6 +17,22 @@ from commercepilot.retail.agent import OperationsAgent, Question
 from commercepilot.retail.mcp_client import open_mcp
 from commercepilot.retail.metrics import AnalysisScope
 from commercepilot.retail.promotions import PromotionRequest
+from commercepilot.retail.workflow import RetailWorkflow
+from commercepilot.retail.workflow_models import (
+    Confirmation,
+    PreferenceKey,
+    PreferencesPatch,
+    ThreadMessage,
+    WorkflowConflict,
+)
+from commercepilot.retail.workflow_storage import (
+    authenticate,
+    create_session,
+    create_thread,
+    get_artifact,
+    get_run,
+    preferences,
+)
 
 WEB_ROOT = Path(__file__).with_name("web")
 
@@ -24,6 +42,10 @@ def _reply(action: Callable[[], dict]) -> dict:
         return action()
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(401, str(exc), headers={"WWW-Authenticate": "Bearer"}) from exc
+    except WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except psycopg.Error as exc:
@@ -35,12 +57,22 @@ def _reply(action: Callable[[], dict]) -> dict:
 def create_app(dsn: str | None = None) -> FastAPI:
     dsn = dsn or database.app_dsn()
     agent = OperationsAgent(dsn)
+    workflow = RetailWorkflow(dsn, agent)
+    scheme = HTTPBearer(auto_error=False)
+
+    def session_owner(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(scheme)]):
+        return _reply(lambda: authenticate(dsn, credentials.credentials if credentials else ""))
+
+    Owner = Annotated[UUID, Depends(session_owner)]
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with open_mcp(dsn) as client:
-            app.state.mcp = client
-            yield
+        try:
+            async with open_mcp(dsn) as client:
+                app.state.mcp = client
+                yield
+        finally:
+            await agent.aclose()
 
     app = FastAPI(
         title="CommercePilot · 电商大促智能决策平台",
@@ -79,5 +111,92 @@ def create_app(dsn: str | None = None) -> FastAPI:
             return await agent.aask(question.message, getattr(app.state, "mcp", None))
         except (APIError, GraphRecursionError) as exc:
             raise HTTPException(502, "模型没有完成本次任务。") from exc
+
+    @app.post("/sessions", status_code=201)
+    def new_session():
+        return _reply(lambda: create_session(dsn))
+
+    @app.post("/threads", status_code=201)
+    def new_thread(owner: Owner):
+        return _reply(lambda: create_thread(dsn, owner))
+
+    @app.get("/threads/{thread_id}")
+    def thread(thread_id: UUID, owner: Owner):
+        return _reply(lambda: workflow.state(owner, thread_id))
+
+    @app.post("/threads/{thread_id}/messages")
+    def submit(thread_id: UUID, message: ThreadMessage, owner: Owner):
+        return _reply(lambda: workflow.submit(owner, thread_id, message))
+
+    @app.get("/runs/{run_id}")
+    def run(run_id: UUID, owner: Owner):
+        def read():
+            with database.workflow_connection(dsn) as conn:
+                return get_run(conn, owner, run_id)["response"]
+
+        return _reply(read)
+
+    @app.get("/runs/{run_id}/reports")
+    def reports(run_id: UUID, owner: Owner):
+        def read():
+            with database.workflow_connection(dsn) as conn:
+                entry = get_run(conn, owner, run_id)
+                return [
+                    {
+                        **ref,
+                        "report": conn.execute(
+                            "SELECT payload FROM app.workflow_reports "
+                            "WHERE report_id = %s AND thread_id = %s",
+                            (ref["report_id"], entry["thread_id"]),
+                        ).fetchone()["payload"],
+                    }
+                    for ref in entry["response"]["report_refs"]
+                ]
+
+        return _reply(read)
+
+    def result_data(run_id: UUID, owner: UUID):
+        with database.workflow_connection(dsn) as conn:
+            if (data := get_artifact(conn, owner, run_id)) is None:
+                raise LookupError("当前运行没有可读取的产物。")
+            return data
+
+    @app.get("/runs/{run_id}/artifact")
+    def artifact(run_id: UUID, owner: Owner):
+        return _reply(lambda: result_data(run_id, owner))
+
+    @app.get("/runs/{run_id}/scenarios")
+    def scenarios(run_id: UUID, owner: Owner):
+        def read():
+            data = result_data(run_id, owner)
+            if "strategies" in data:
+                return {
+                    "baseline": data["baseline"],
+                    "strategies": {
+                        profile: entry.get("scenarios", [])
+                        for profile, entry in data["strategies"].items()
+                    },
+                }
+            if "simulated_actual" in data:
+                return {"planned": data["planned"], "simulated_actual": data["simulated_actual"]}
+            raise LookupError("当前运行没有模拟情景。")
+
+        return _reply(read)
+
+    @app.post("/runs/{run_id}/confirm")
+    def confirm(run_id: UUID, confirmation: Confirmation, owner: Owner):
+        return _reply(lambda: workflow.confirm(owner, run_id, confirmation))
+
+    @app.get("/memory/preferences")
+    def read_preferences(owner: Owner):
+        return _reply(lambda: preferences(dsn, owner))
+
+    @app.patch("/memory/preferences")
+    def update_preferences(patch: PreferencesPatch, owner: Owner):
+        return _reply(lambda: preferences(dsn, owner, patch=patch))
+
+    @app.delete("/memory/preferences")
+    def delete_preference(key: PreferenceKey, owner: Owner):
+        return _reply(lambda: preferences(dsn, owner, delete=key))
 
     return app

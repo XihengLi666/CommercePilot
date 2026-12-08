@@ -19,7 +19,7 @@ from pydantic import BaseModel, StringConstraints, ValidationError
 
 from commercepilot.retail.database import record_run
 from commercepilot.retail.decision_models import CampaignRequest
-from commercepilot.retail.fixtures import AS_OF, SNAPSHOT_ID, VERSION
+from commercepilot.retail.fixtures import AS_OF, VERSION
 from commercepilot.retail.mcp_client import RetailMcp, ToolFailure, open_mcp
 from commercepilot.retail.metrics import AnalysisScope
 from commercepilot.retail.promotions import PromotionRequest
@@ -186,6 +186,7 @@ class OperationsContext:
     client: RetailMcp
     intent: Intent
     spans: list[dict] = field(default_factory=list)
+    cached_research: dict | None = None
 
 
 @tool("get_operating_metrics", response_format="content_and_artifact", return_direct=True)
@@ -227,28 +228,31 @@ async def _campaign(runtime: ToolRuntime[OperationsContext]) -> tuple[str, dict 
     request = context.intent.campaign
     if request is None or context.intent.review:
         return "缺少大促规划条件。", None
-    history = await context.client.call(
-        "get_promotion_history",
-        {"categories": list(request.categories), "limit": 8},
-        context.spans,
-    )
-    evidence = await context.client.call(
-        "retrieve_knowledge",
-        {
-            "query": "营销政策 最低SKU毛利率 活动期限 促销补贴预算 组合毛利率",
-            "doc_type": "marketing",
-        },
-        context.spans,
-    )
+    research = context.cached_research
+    if research is None:
+        history = await context.client.call(
+            "get_promotion_history",
+            {"categories": list(request.categories), "limit": 8},
+            context.spans,
+        )
+        evidence = await context.client.call(
+            "retrieve_knowledge",
+            {
+                "query": "营销政策 最低SKU毛利率 活动期限 促销补贴预算 组合毛利率",
+                "doc_type": "marketing",
+            },
+            context.spans,
+        )
+        research = {"historical_promotions": history, "policy_evidence": evidence["evidence"]}
     result = await context.client.call(
         "optimize_campaign",
         {"request": request.model_dump(mode="json")},
         context.spans,
     )
-    result["research"] = {"historical_promotions": history, "policy_evidence": evidence["evidence"]}
+    result["research"] = research
     if "run_id" in result:
         result["decision_run_id"] = result["run_id"]
-    if not evidence["evidence"]:
+    if not research["policy_evidence"]:
         result.setdefault("warnings", []).append("当前检索没有政策解释证据，请检查知识索引。")
     message = "已比较增长、均衡和利润策略。"
     if result["status"] == "needs_review":
@@ -326,15 +330,21 @@ class OperationsAgent:
             )
         else:
             chat = DemoModel()
+        self.chat = chat
         self.runner = create_agent(
             model=chat,
             tools=[_metrics, _promotion, _campaign, _review],
             context_schema=OperationsContext,
             system_prompt=PROMPT,
+            checkpointer=False,
         )
 
     def ask(self, message: str) -> dict:
         return asyncio.run(self.aask(message))
+
+    async def aclose(self) -> None:
+        if isinstance(self.chat, ChatOpenAI):
+            await self.chat.root_async_client.close()
 
     async def aask(self, message: str, client: RetailMcp | None = None) -> dict:
         try:
@@ -351,8 +361,8 @@ class OperationsAgent:
         try:
             if client is None:
                 async with open_mcp(self.dsn) as connection:
-                    return await self._run(message, intent, connection)
-            return await self._run(message, intent, client)
+                    return await self.run_prepared(message, intent, connection)
+            return await self.run_prepared(message, intent, client)
         except ToolFailure as exc:
             return {
                 "status": "timeout" if exc.code == "TIMEOUT" else "error",
@@ -361,17 +371,25 @@ class OperationsAgent:
                 "message": str(exc),
             }
 
-    async def _run(self, message: str, intent: Intent, client: RetailMcp) -> dict:
+    async def run_prepared(
+        self,
+        message: str,
+        intent: Intent,
+        client: RetailMcp,
+        *,
+        history: Sequence[BaseMessage] = (),
+        cached_research: dict | None = None,
+    ) -> dict:
         started = datetime.now(UTC)
-        context = OperationsContext(client, intent)
+        context = OperationsContext(client, intent, cached_research=cached_research)
         try:
             reply = await self.runner.ainvoke(
-                {"messages": [HumanMessage(content=message)]},
+                {"messages": [*history, HumanMessage(content=message)]},
                 config={"recursion_limit": 4},
                 context=context,
             )
         except ToolFailure:
-            await asyncio.to_thread(self._trace, started, context.spans)
+            await asyncio.to_thread(self._trace, started, context.spans, client.snapshot_id)
             raise
         tool_result = next(
             (
@@ -387,23 +405,34 @@ class OperationsAgent:
                 "mode": self.mode,
                 "message": "本次未取得所需的工具结果，请明确查询对象或使用结构化表单。",
             }
-        trace = await asyncio.to_thread(self._trace, started, context.spans)
+        trace = await asyncio.to_thread(self._trace, started, context.spans, client.snapshot_id)
         data = {**tool_result.artifact, **trace, "tool_spans": context.spans}
+        usage = [
+            item.usage_metadata
+            for item in reply["messages"][len(history) + 1 :]
+            if isinstance(item, AIMessage) and item.usage_metadata
+        ]
         return {
             "status": data.get("status", "ok"),
             "mode": self.mode,
             "tool": tool_result.name,
             "message": tool_result.content,
             "defaults": list(intent.defaults),
+            "model_usage": {
+                key: sum(call.get(key, 0) for call in usage)
+                for key in ("input_tokens", "output_tokens", "total_tokens")
+            }
+            if usage
+            else None,
             "data": data,
         }
 
-    def _trace(self, started: datetime, spans: list[dict]) -> dict:
+    def _trace(self, started: datetime, spans: list[dict], snapshot_id: str) -> dict:
         return record_run(
             self.dsn,
             "retail.agent",
             started,
-            {"snapshot_id": SNAPSHOT_ID, "fixture_version": VERSION},
+            {"snapshot_id": snapshot_id, "fixture_version": VERSION},
             tuple(
                 ("tool.completed" if span["status"] == "ok" else "tool.failed", span)
                 for span in spans

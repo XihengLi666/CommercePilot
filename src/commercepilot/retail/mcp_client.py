@@ -13,6 +13,8 @@ from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import McpError
 from pydantic import AnyUrl
 
+from commercepilot.retail.fixtures import AS_OF, SNAPSHOT_ID
+
 POLICY_URI = "commercepilot://policy/retail-promotion"
 PROMPT_NAME = "campaign_research"
 FORWARDED = (
@@ -37,9 +39,10 @@ class ToolFailure(RuntimeError):
 
 
 class RetailMcp:
-    def __init__(self, session: ClientSession, allowed: frozenset[str]):
+    def __init__(self, session: ClientSession, allowed: frozenset[str], snapshot_id: str):
         self.session = session
         self.allowed = allowed
+        self.snapshot_id = snapshot_id
         self.lock = asyncio.Lock()
 
     async def call(self, name: str, args: dict, spans: list[dict] | None = None) -> dict:
@@ -108,10 +111,13 @@ async def open_mcp(
     *,
     role: str = "operations",
     owner: str | None = None,
+    snapshot_id: str = SNAPSHOT_ID,
+    as_of=AS_OF,
     command: StdioServerParameters | None = None,
 ) -> AsyncIterator[RetailMcp]:
     env = {name: os.environ[name] for name in FORWARDED if name in os.environ}
     env.update(COMMERCEPILOT_RETAIL_DSN=dsn, COMMERCEPILOT_MCP_ROLE=role)
+    env.update(COMMERCEPILOT_MCP_SNAPSHOT_ID=snapshot_id, COMMERCEPILOT_MCP_AS_OF=as_of.isoformat())
     if owner:
         env["COMMERCEPILOT_MCP_OWNER"] = owner
     options = command or StdioServerParameters(
@@ -128,7 +134,9 @@ async def open_mcp(
                 await session.initialize()
                 tools = await session.list_tools()
                 try:
-                    yield RetailMcp(session, frozenset(tool.name for tool in tools.tools))
+                    yield RetailMcp(
+                        session, frozenset(tool.name for tool in tools.tools), snapshot_id
+                    )
                 except Exception as exc:
                     caller_error = exc
     except (ExceptionGroup, McpError, OSError) as exc:

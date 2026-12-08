@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from commercepilot.retail.database import connect
+from commercepilot.retail.fixtures import SNAPSHOT_ID
 from commercepilot.retail.metrics import AnalysisScope, Sku, active_policy, operating_metrics
 from commercepilot.retail.pricing import calculate_price as calculate_price
 
@@ -66,8 +67,8 @@ def allocate_discounts(rows: list[dict], policy: dict, request: PromotionRequest
     return items
 
 
-def preview_promotion(dsn: str, request: PromotionRequest) -> dict:
-    metrics = operating_metrics(dsn, request.scope)
+def preview_promotion(dsn: str, request: PromotionRequest, snapshot_id: str = SNAPSHOT_ID) -> dict:
+    metrics = operating_metrics(dsn, request.scope, snapshot_id)
     start = request.campaign_start
     duration = timedelta(days=request.campaign_days)
     if start > date.max - duration:

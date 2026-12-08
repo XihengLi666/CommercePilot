@@ -1,5 +1,22 @@
 # CommercePilot 交付进度
 
+## V4.1 M4 · 持久会话、动态修订与人工确认 · 2026-12-09
+
+- 单运营 Agent 覆盖 S1–S6。PostgreSQL checkpoint 保存线程、需求版本和待确认状态，重启后可通过相同的本地会话令牌接续。结构化预算、排除名单、活动时间和毛利等硬约束独立于摘要。长结果存到按线程授权的 `app` 产物表，报告、情景和可核查事实可按运行读取。
+- 实测预算从 50 万元降到 35 万元并排除 `KEY-D`，需求升为第 2 版。经营、市场、供应、营销四份报告复用，MCP 工具调用从 3 次降为 1 次，旧提案确认返回 `409`。新版批准后可以重复提交同一个决定，返回相同结果。
+- 固定库存更新使 `LAP-A` 数量从 65 变为 30。旧快照确认返回 `409`。刷新后重算供应报告和模拟，其余三个领域核对依赖后重新绑定到同一新快照。确认还会再次校验政策冲突与硬约束。跨用户读取线程、报告、原始产物或确认均失败。长期偏好可查看、修改、删除。
+- Qwen Plus 做了两组各 4 轮的经营问答，均正确返回 482 件。最后一轮主模型输入从 1,025 降至 678 token。4 轮主模型输入合计从 3,374 降至 2,887；两次摘要另用 514 个输入 token，计入后合计 3,401。该小样本记录了压缩开销和任务成功率。
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `uv run --with 'langgraph-checkpoint-postgres==3.2.1' python sdk_probe.py`、`uv add 'langgraph-checkpoint-postgres==3.2.1'`、`uv sync --locked` | 最终均退出 0。已验证跨连接从 checkpoint 恢复中断、Postgres Store 写读删和原生摘要。初版摘要探针因必需模型参数缺失退出 1，修正后通过。 |
+| `uv run --locked python -m commercepilot migrate`、`seed`、`knowledge-ingest` | 均退出 0。使用原生 PostgreSQL 18.7 与 pgvector 0.8.7，验证库使用临时 Unix socket 和 55442 端口。库存更新由隔离测试调用相同的 seed 实现。 |
+| `uv run --locked uvicorn commercepilot.retail.api:create_app --factory --host 127.0.0.1 --port 8767`，按 README 的 `curl` 执行创建、修订及确认 | 退出 0。旧版确认 HTTP 409，新版确认 HTTP 200。进程完成后正常关闭。 |
+| `uv run --locked python cloud_memory.py` | 最终退出 0，实际用量见上。初次云端验证发现异步连接池跨事件循环，以及同步客户端由 SDK 共用；调整后由短生命周期调用关闭自己的异步客户端。 |
+| `uv run --locked pytest -q`（配置隔离库测试 DSN）、`uv run --locked ruff check src tests`、`git diff --check` | 均退出 0，35 项通过。 |
+
+M4 通过验收。持久化能力由 FastAPI 与 CLI 请求示例验收。M5 将验证 Deep Agents 单 Agent Harness 及促销规划 Skill。[M4 ADR](adr/0007-durable-retail-workflow.md) · [M4 学习笔记](learning/06-persistent-revision.md)
+
 ## V4.1 M3 · MCP、RAG 与单运营 Agent · 2026-12-09
 
 - 单 Agent 已覆盖 S1 经营问答、S2 常规直降、S3 大促、S4 策略比较和 S6 复盘。真实 stdio MCP 提供 15 个工具、版本化政策 Resource 和活动研究 Prompt。工具调用记录查询 ID、状态和耗时。S3／S4 返回同快照活动历史、政策证据和三个通过独立校验的策略。
@@ -98,7 +115,6 @@ M1 收尾完成。下一阶段为 M2 的逐日模拟、三策略和三情景、�
 
 | 阶段 | 待验收 |
 | --- | --- |
-| M4 | LangGraph 持久状态、记忆、动态修订和人工确认 |
 | M5 | 无子 Agent 的 Deep Agents Harness、Promotion Planning Skill |
 | M6 | 经营分析、市场研究和供应链三个按需子 Agent、同快照研究和冲突处理 |
 | M7 | Data Hub、Eval Hub、受控架构比较、Bad Case 回归 |

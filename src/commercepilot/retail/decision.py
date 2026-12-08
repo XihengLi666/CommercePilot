@@ -255,6 +255,18 @@ def _strategy_result(snapshot, request, groups, state, reference, weights, basel
     }
 
 
+def simulation_input_hash(
+    snapshot: Snapshot,
+    request: CampaignRequest,
+    *,
+    beam_width: int = BEAM_WIDTH,
+) -> str:
+    canonical = replace(snapshot, products=tuple(sorted(snapshot.products, key=lambda p: p.sku)))
+    return content_hash(
+        (ENGINE_VERSION, asdict(canonical), request.model_dump(mode="json"), beam_width)
+    )
+
+
 def optimize_campaign(
     snapshot: Snapshot, request: CampaignRequest, *, beam_width: int = BEAM_WIDTH
 ) -> dict:
@@ -275,7 +287,7 @@ def optimize_campaign(
         "model_version": snapshot.model_version,
         "snapshot_id": snapshot.snapshot_id,
         "fixture_version": snapshot.fixture_version,
-        "input_hash": content_hash((ENGINE_VERSION, asdict(snapshot), request_data, beam_width)),
+        "input_hash": simulation_input_hash(snapshot, request, beam_width=beam_width),
         "request": request_data,
         "status": "needs_review",
         "synthetic": True,

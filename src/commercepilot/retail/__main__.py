@@ -33,6 +33,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="在独立经营数据库中创建 schema 和权限")
     commands.add_parser("seed", help="导入固定种子的虚构经营快照")
+    commands.add_parser("seed-inventory-revision", help="导入并启用固定的库存变更样本")
     commands.add_parser("health", help="使用应用身份检查原生 PostgreSQL 和快照")
     snapshot = commands.add_parser("snapshot", help="读取快照元数据、分类、行数和 run_id")
     snapshot.add_argument("--snapshot-id", default=SNAPSHOT_ID)
@@ -76,6 +77,8 @@ def main() -> int:
                 output = database.migrate(database.admin_dsn())
             case "seed":
                 output = database.seed(database.admin_dsn())
+            case "seed-inventory-revision":
+                output = database.seed(database.admin_dsn(), inventory_revision=True)
             case "health":
                 output = database.health(app)
             case "snapshot":
