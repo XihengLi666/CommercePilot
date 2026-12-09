@@ -75,6 +75,7 @@ def config_for_run(admin, app, variant, case_id, repeats, timeout, live, retriev
     limits = HarnessLimits.from_env(multi=True)
     if budget.cost_cny_micros is not None and not limits.price_micros_per_million_tokens:
         raise ValueError("费用上限需要模型单价配置")
+    source = git_commit()
     config = {
         "agent_variant": variant,
         "case": case_id,
@@ -87,8 +88,9 @@ def config_for_run(admin, app, variant, case_id, repeats, timeout, live, retriev
         "fixture_version": snapshot["fixture_version"],
         "snapshot_id": snapshot["snapshot_id"],
         "snapshot_hash": snapshot["checksum"],
-        "git_commit": git_commit(),
-        "prompt_version": content_hash((SKILL_VERSION, git_commit())),
+        "git_commit": source,
+        "prompt_version": content_hash((variant, SKILL_VERSION, source)),
+        "summary_trigger_tokens": env.get("COMMERCEPILOT_SUMMARY_TRIGGER_TOKENS", "1800"),
         "retrieval_mode": retrieval_mode,
         "harness_limits": asdict(limits),
         "budget": asdict(budget),
@@ -189,10 +191,15 @@ def summarize(trials: list[dict]) -> dict:
 def compare_reports(reports: list[dict]) -> dict:
     configs = [r["config"] for r in reports]
     fingerprints = {
-        content_hash({k: v for k, v in cfg.items() if k != "agent_variant"}) for cfg in configs
+        content_hash({k: v for k, v in cfg.items() if k not in {"agent_variant", "prompt_version"}})
+        for cfg in configs
     }
     if len(fingerprints) != 1 or len({r["dataset_hash"] for r in reports}) != 1:
         raise ValueError("架构对照须使用相同问题、快照、模型、重试次数、预算和源码")
+    if len({c["agent_variant"] for c in configs}) != len(reports):
+        raise ValueError("对照要求互异的 Agent 模式")
+    if any(r["status"] != "completed" for r in reports):
+        raise ValueError("对照要求运行已完成并持久化")
     trial_sets = [{(r["case_id"], r["trial"]) for r in report["trials"]} for report in reports]
     if any(s != trial_sets[0] for s in trial_sets):
         raise ValueError("架构对照的实际运行用例和重复次数不一致")

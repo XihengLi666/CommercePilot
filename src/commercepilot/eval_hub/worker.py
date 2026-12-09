@@ -76,6 +76,10 @@ def workflow_observation(dsn, case, variant, limits):
         "artifact": artifact,
         "old_proposal_invalid": invalidated,
         "usage": usage(replies),
+        "usage_known": all(
+            reply.get("status") not in {"timeout", "error"} or reply.get("harness") is not None
+            for reply in replies
+        ),
     }
 
 
@@ -185,6 +189,7 @@ def execute(payload: dict) -> dict:
                 agent_trace_id=result.get("agent_trace_id"),
                 artifact_ref=result.get("artifact_ref"),
                 usage=obs["usage"],
+                usage_known=obs["usage_known"],
                 outcome=result["status"],
                 numerical_hash=numerical_signature(obs["artifact"]),
             )
@@ -195,7 +200,7 @@ def execute(payload: dict) -> dict:
                 return {
                     **details,
                     "status": result["status"],
-                    "error_type": "agent",
+                    "error_type": result.get("error_type") or "agent",
                     "duration_ms": (perf_counter() - begin) * 1000,
                 }
             try:

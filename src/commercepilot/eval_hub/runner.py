@@ -19,6 +19,7 @@ from commercepilot.eval_hub.repository import (
     CATEGORIES,
     list_bad_cases,
     read_report,
+    read_trace,
     report_bad_case,
     update_bad_case,
 )
@@ -84,6 +85,10 @@ def parser():
     register.add_argument("path", type=Path)
     register.add_argument("--reviewer", required=True)
     commands.add_parser("datasets")
+    trace = commands.add_parser("trace")
+    trace.add_argument("trace_id", type=UUID)
+    trace.add_argument("--limit", type=int, default=100)
+    trace.add_argument("--offset", type=int, default=0)
     run = commands.add_parser("run")
     run.add_argument("--dataset", type=dataset_version, required=True)
     run.add_argument("--agent", choices=AGENT_VARIANTS, default="baseline")
@@ -127,21 +132,27 @@ def main():
     args = parser().parse_args()
     admin = os.getenv("COMMERCEPILOT_EVAL_ADMIN_DSN")
     app = os.getenv("COMMERCEPILOT_EVAL_APP_DSN")
+    if args.command in {"trace", "bad-case-create", "bad-case-update", "bad-cases"}:
+        admin = os.getenv("COMMERCEPILOT_DATA_ADMIN_DSN") or admin
     try:
         if not admin:
             raise ValueError("请设置 COMMERCEPILOT_EVAL_ADMIN_DSN")
-        check_database(admin)
         match args.command:
             case "prepare":
+                check_database(admin)
                 output = {
                     "database": migrate(admin),
                     "fixture": seed(admin),
                     "knowledge": ingest_knowledge(admin, SNAPSHOT_ID),
                 }
             case "datasets-import":
+                check_database(admin)
                 output = import_dataset(admin, *args.dataset, args.path, args.reviewer)
             case "datasets":
+                check_database(admin)
                 output = list_datasets(admin)
+            case "trace":
+                output = read_trace(admin, args.trace_id, args.limit, args.offset)
             case "run":
                 if not app:
                     raise ValueError("请设置 COMMERCEPILOT_EVAL_APP_DSN")

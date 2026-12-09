@@ -177,3 +177,24 @@ def read_report(dsn: str, run_id: UUID) -> dict:
             {**{k: v for k, v in row.items() if k != "details"}, **row["details"]} for row in trials
         ],
     }
+
+
+def read_trace(dsn: str, run_id: UUID, limit: int, offset: int) -> dict:
+    if not 1 <= limit <= 500 or offset < 0:
+        raise ValueError("分页参数无效")
+    with connect(dsn) as conn:
+        row = conn.execute(
+            "SELECT * FROM observability.runs WHERE run_id=%s",
+            (run_id,),
+        ).fetchone()
+        if not row:
+            raise LookupError("找不到存储的 Trace")
+        events = conn.execute(
+            """
+            SELECT event_id,event_type,recorded_at,span_id,parent_span_id,duration_ms,payload
+            FROM observability.run_events WHERE run_id=%s
+            ORDER BY recorded_at,event_id LIMIT %s OFFSET %s
+            """,
+            (run_id, limit, offset),
+        ).fetchall()
+    return {"run": row, "events": events}

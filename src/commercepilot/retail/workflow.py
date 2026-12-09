@@ -419,8 +419,11 @@ class RetailWorkflow:
                     "error_type": exc.code,
                     "message": str(exc),
                 }
-            except APIError:
-                output = {"status": "error", "message": "模型服务暂不可用。"}
+            except APIError as exc:
+                output = {
+                    "status": "error", "error_type": type(exc).__name__,
+                    "message": "模型服务暂不可用。",
+                }
         response, proposal = self._store(
             conn,
             state,
@@ -634,6 +637,7 @@ class RetailWorkflow:
             "run_id": str(run_id),
             "thread_id": str(thread_id),
             "status": status,
+            "error_type": output.get("error_type"),
             "message": output["message"],
             "requirements_version": version,
             "snapshot_id": snapshot_id,
