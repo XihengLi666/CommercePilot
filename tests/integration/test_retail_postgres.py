@@ -30,6 +30,7 @@ from commercepilot.retail.rag_eval import evaluate_retrieval
 @pytest.fixture(autouse=True)
 def offline_model(monkeypatch):
     monkeypatch.delenv("COMMERCEPILOT_MODEL", raising=False)
+    monkeypatch.delenv("COMMERCEPILOT_MODEL_OPTIONS", raising=False)
     monkeypatch.delenv("COMMERCEPILOT_AGENT_VARIANT", raising=False)
     monkeypatch.delenv("COMMERCEPILOT_EMBEDDING_MODEL", raising=False)
 
@@ -1144,26 +1145,35 @@ def test_m7_frozen_dataset_runner_budget_timeout_and_regression_review(native_da
             conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
 
 
-def test_model_status_counts_usage_from_ask_and_persistent_thread(native_database, monkeypatch):
+def test_workbench_model_selection_and_usage_from_ask_and_thread(native_database, monkeypatch):
     admin, app = native_database
     database.seed(admin)
     monkeypatch.setenv("COMMERCEPILOT_MODEL", "deepseek-flash")
+    monkeypatch.setenv("COMMERCEPILOT_MODEL_OPTIONS", "deepseek-v4-pro, deepseek-flash")
     monkeypatch.setenv("COMMERCEPILOT_MODEL_BASE_URL", "https://api.deepseek.com")
     monkeypatch.setenv("COMMERCEPILOT_MODEL_API_KEY", "integration-mock-key")
+    called_models = []
 
     def complete(request: httpx.Request) -> httpx.Response:
         import json
 
         body = json.loads(request.content)
         assert body["thinking"] == {"type": "disabled"}
+        model = body["model"]
+        called_models.append(model)
+        input_tokens = {"deepseek-flash": 140, "deepseek-v4-pro": 200}[model]
         return httpx.Response(
             200,
             json={
                 "id": "chatcmpl-mock",
                 "object": "chat.completion",
                 "created": 0,
-                "model": "deepseek-flash",
-                "usage": {"prompt_tokens": 140, "completion_tokens": 12, "total_tokens": 152},
+                "model": model,
+                "usage": {
+                    "prompt_tokens": input_tokens,
+                    "completion_tokens": 12,
+                    "total_tokens": input_tokens + 12,
+                },
                 "choices": [
                     {
                         "index": 0,
@@ -1195,15 +1205,33 @@ def test_model_status_counts_usage_from_ask_and_persistent_thread(native_databas
     monkeypatch.setattr(retail_agent, "ChatOpenAI", MockChatOpenAI)
     question = {"message": "最近30天键盘销量"}
     with TestClient(create_app(app)) as client:
+        home = client.get("/")
+        assert home.headers["Cache-Control"] == "no-store"
+        assert "/assets/operations.js?v=" in home.text
+        assert 'id="model-select"' in home.text
         status = client.get("/operations/status")
         assert status.headers["Cache-Control"] == "no-store"
         assert "integration-mock-key" not in status.text
         assert status.json()["model"] == "deepseek-flash"
         assert status.json()["usage"]["total_tokens"] == 0
+        models = set(status.json()["model_usage"])
+        assert models == {"deepseek-flash", "deepseek-v4-pro", "local-demo"}
 
         reply = client.post("/operations/ask", json=question).json()
         assert reply["data"]["totals"]["units"] == 482
         assert client.get("/operations/status").json()["usage"]["total_tokens"] == 152
+
+        pro = client.post("/operations/ask", json={**question, "model": "deepseek-v4-pro"}).json()
+        assert pro["model_usage"]["total_tokens"] == 212
+        offline = client.post("/operations/ask", json={**question, "model": "local-demo"}).json()
+        assert offline["mode"] == "demo"
+        assert offline["data"]["totals"]["units"] == 482
+        unknown = client.post("/operations/ask", json={**question, "model": "unknown"})
+        assert unknown.status_code == 422
+        usage = client.get("/operations/status").json()["model_usage"]
+        assert {name: counters["total_tokens"] for name, counters in usage.items()} == {
+            "deepseek-flash": 152, "deepseek-v4-pro": 212, "local-demo": 0,
+        }
 
         owner = _owner_headers(client)
         thread = _thread(client, owner)
@@ -1212,6 +1240,7 @@ def test_model_status_counts_usage_from_ask_and_persistent_thread(native_databas
         request = {**question, "message_id": message_id}
         assert client.post(url, headers=owner, json=request).json()["facts"]["units"] == 482
         assert client.post(url, headers=owner, json=request).status_code == 200
+        assert called_models == ["deepseek-flash", "deepseek-v4-pro", "deepseek-flash"]
         assert client.get("/operations/status").json()["usage"] == {
             "input_tokens": 280,
             "output_tokens": 24,

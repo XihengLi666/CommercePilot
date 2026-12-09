@@ -54,6 +54,8 @@ chmod 600 .env
 
 ```dotenv
 COMMERCEPILOT_MODEL=deepseek-flash
+# 可选，同一个 API 端点与密钥下的候选模型。
+# COMMERCEPILOT_MODEL_OPTIONS=deepseek-v4-pro
 COMMERCEPILOT_MODEL_BASE_URL=https://api.deepseek.com
 COMMERCEPILOT_MODEL_API_KEY=replace_with_your_own_key
 ```
@@ -65,7 +67,7 @@ export PGHOST="/tmp/commercepilot-retail-$(id -u)" PGPORT=55433
 uv run --locked --env-file .env uvicorn commercepilot.retail.api:create_app --factory --host 127.0.0.1 --port 8766
 ```
 
-打开工作台的 **运营问答**，可查看当前模型和服务进程启动以来累计的输入、输出与总 token。主 Agent、专业研究和对话摘要的云模型调用都计入累计。没有用量回执的调用单独显示，重启服务后重新累计。CLI 和 Embedding 的用量各自统计，实际账单以服务商控制台为准。
+打开工作台的 **运营问答**，在「运营 Agent」标题下使用 **当前模型** 下拉框。可选择默认云模型、在 `COMMERCEPILOT_MODEL_OPTIONS` 中用逗号分隔配置的其他模型，或本地演示。切换后发送的问答使用所选模型。旁边按模型展示自服务启动以来累计的输入、输出与总 token。主 Agent、专业研究和对话摘要的云模型调用都计入对应模型。缺少用量回执的调用单独显示，重启服务后重新累计。CLI 和 Embedding 的用量各自统计，实际账单以服务商控制台为准。
 
 `.env` 已被 Git 忽略。仓库只提交空白模板，密钥保存在本机服务端。如果密钥已公开，去服务商控制台撤销并换新。
 

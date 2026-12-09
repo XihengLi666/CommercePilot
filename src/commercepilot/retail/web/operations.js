@@ -235,6 +235,10 @@ promo.addEventListener("submit", async event => {
 
 const askForm = $("#ask-form");
 const examples = [...document.querySelectorAll(".example")];
+const modelSelect = $("#model-select");
+const modelLabel = name => name === "local-demo" ? "本地演示（离线）" : name;
+let modelUsage = {};
+let statusRequest = 0;
 function campaignMessage(reply) {
   const profiles = { growth: "增长", balanced: "均衡", profit: "利润" };
   const lines = [reply.message];
@@ -257,12 +261,14 @@ async function ask(question) {
   const buttons = [askForm.querySelector("button"), ...examples];
   const messages = $("#messages");
   const pending = node("p", "正在读取快照…", "message assistant");
+  const model = modelSelect.value;
   for (const button of buttons) button.disabled = true;
+  modelSelect.disabled = true;
   $("#question").value = "";
   messages.append(node("p", question, "message user"), pending);
   messages.scrollTop = messages.scrollHeight;
   try {
-    const reply = await request("/operations/ask", { message: question });
+    const reply = await request("/operations/ask", { message: question, model: model || undefined });
     let answer = reply.message;
     if (reply.tool === "get_operating_metrics") answer = summarizeMetrics(reply.data);
     if (reply.tool === "plan_campaign") answer = campaignMessage(reply);
@@ -284,6 +290,7 @@ async function ask(question) {
   } finally {
     pending.remove();
     for (const button of buttons) button.disabled = false;
+    modelSelect.disabled = !modelSelect.value;
     messages.scrollTop = messages.scrollHeight;
     refreshModelStatus();
   }
@@ -294,19 +301,33 @@ askForm.addEventListener("submit", event => {
 });
 for (const example of examples) example.addEventListener("click", () => ask(example.textContent));
 
+function renderModelUsage() {
+  const usage = modelUsage[modelSelect.value];
+  if (!usage) return;
+  $("#model-usage").textContent = num(usage.total_tokens) + " tokens";
+  const missing = usage.unreported_calls ? " · " + num(usage.unreported_calls) + " 次缺少用量回执" : "";
+  $("#model-usage-details").textContent = "输入 " + num(usage.input_tokens) + " · 输出 "
+    + num(usage.output_tokens) + missing + " · 自服务启动";
+}
+modelSelect.addEventListener("change", renderModelUsage);
+
 async function refreshModelStatus() {
+  const current = ++statusRequest;
   try {
-    const { mode, model, usage } = await request("/operations/status");
-    $("#agent-mode").textContent = mode === "model" ? "当前模型 " + model : "当前模型 本地演示";
-    const breakdown = "（输入 " + num(usage.input_tokens) + "，输出 " + num(usage.output_tokens) + "）";
-    const missing = usage.unreported_calls
-      ? "，" + num(usage.unreported_calls) + " 次调用缺少用量回执"
-      : "";
-    $("#model-usage").textContent = "服务启动后累计 " + num(usage.total_tokens) + " tokens"
-      + breakdown + missing;
+    const { model, model_usage } = await request("/operations/status");
+    if (current !== statusRequest) return;
+    modelUsage = model_usage;
+    const names = Object.keys(modelUsage);
+    const selected = names.includes(modelSelect.value) ? modelSelect.value : model;
+    modelSelect.replaceChildren(...names.map(name => new Option(modelLabel(name), name)));
+    modelSelect.value = selected;
+    modelSelect.disabled = askForm.querySelector("button").disabled;
+    renderModelUsage();
   } catch {
-    $("#agent-mode").textContent = "暂时无法获取模型状态";
-    $("#model-usage").textContent = "";
+    if (current !== statusRequest) return;
+    modelUsage = {};
+    $("#model-usage").textContent = "暂时无法读取";
+    $("#model-usage-details").textContent = "";
   }
 }
 

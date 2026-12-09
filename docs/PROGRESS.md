@@ -1,5 +1,18 @@
 # CommercePilot 交付进度
 
+## 维护 · 工作台模型选择与用量显示 · 2026-12-10
+
+- 「运营 Agent」标题下增加模型选择与用量栏。工作台请求按服务端配置的模型列表路由，切换后使用对应的用量计数器。持久会话继续使用服务端默认模型。[设计记录](adr/0011-deepseek-model-usage.md)
+- 浏览器中的旧页面仍显示「云端模型」，即使状态接口已经返回用量。页面改为重新获取 HTML，脚本和样式用内容摘要生成 URL。用户刷新后可以获取本次界面更新。
+- 本机工作台已加载 `deepseek-flash`、`deepseek-v4-pro` 和离线演示。旧进程最后累计 1,469 token，服务重启后各模型从零开始。云模型推理路由使用模拟回执验收，实际 DeepSeek 验证只读取模型列表。
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `uv sync --locked`、`uv run --locked ruff check src tests`、`node --check src/commercepilot/retail/web/operations.js`、`git diff --check` | 最终均退出 0。修正集成测试中一行过长的断言。 |
+| `uv run --locked pytest -q --tb=short`（隔离 PostgreSQL 18 实例） | 退出 0，51 项通过。回归验证未知模型被拒绝、两种云模型分别计数、离线用量为零、持久会话默认模型计数。 |
+| `uv run --locked --env-file .env python -` | 用 `httpx` 验证 DeepSeek 模型列表，HTTP 200，包含两个候选 ID。用相同环境启动本机工作台，验证状态和版本化脚本。 |
+| `node --input-type=module -`（Chrome DevTools） | 退出 0。核对下拉框和用量栏，切换离线模型发送样例并获得 482 件结果，390 px 视口无水平溢出。 |
+
 ## 维护 · DeepSeek 接入与工作台模型用量 · 2026-12-10
 
 - 通过现有 OpenAI 兼容适配器接入 `deepseek-flash`。工作台在「运营问答」展示当前模型和进程内累计 token。计数依据服务商回执，重启归零，缺回执单独计数。

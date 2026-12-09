@@ -1,12 +1,14 @@
+import os
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from langgraph.errors import GraphRecursionError
@@ -60,8 +62,21 @@ def _reply(action: Callable[[], dict]) -> dict:
 def create_app(dsn: str | None = None) -> FastAPI:
     dsn = dsn or database.app_dsn()
     agent = OperationsAgent(dsn)
+    agents = {agent.model: agent}
+    if agent.mode == "model":
+        agents["local-demo"] = OperationsAgent(dsn, model="")
+        for name in os.getenv("COMMERCEPILOT_MODEL_OPTIONS", "").split(","):
+            name = name.strip()
+            if name and name not in agents:
+                agents[name] = OperationsAgent(dsn, model=name)
     workflow = RetailWorkflow(dsn, agent)
     scheme = HTTPBearer(auto_error=False)
+    page = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+    # Cache each asset by content so a refreshed page never loads an older script.
+    for asset in ("operations.css", "operations.js"):
+        version = sha256((WEB_ROOT / asset).read_bytes()).hexdigest()[:12]
+        path = f"/assets/{asset}"
+        page = page.replace(path, f"{path}?v={version}")
 
     def session_owner(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(scheme)]):
         return _reply(lambda: authenticate(dsn, credentials.credentials if credentials else ""))
@@ -75,7 +90,8 @@ def create_app(dsn: str | None = None) -> FastAPI:
                 app.state.mcp = client
                 yield
         finally:
-            await agent.aclose()
+            for option in agents.values():
+                await option.aclose()
 
     app = FastAPI(
         title="CommercePilot · 电商大促智能决策平台",
@@ -86,7 +102,7 @@ def create_app(dsn: str | None = None) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def home():
-        return FileResponse(WEB_ROOT / "index.html")
+        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
     @app.get("/health")
     def health():
@@ -107,17 +123,22 @@ def create_app(dsn: str | None = None) -> FastAPI:
     @app.get("/operations/status")
     def status(response: Response):
         response.headers["Cache-Control"] = "no-store"
+        usage = {name: option.usage.snapshot() for name, option in agents.items()}
         return {
             "mode": agent.mode,
             "agent_variant": agent.variant,
             "model": agent.model,
-            "usage": agent.usage.snapshot(),
+            "usage": usage[agent.model],
+            "model_usage": usage,
         }
 
     @app.post("/operations/ask")
     async def ask(question: Question):
+        selected = agents.get(question.model) if question.model is not None else agent
+        if selected is None:
+            raise HTTPException(422, "所选模型未配置，请刷新工作台后重试。")
         try:
-            return await agent.aask(question.message, getattr(app.state, "mcp", None))
+            return await selected.aask(question.message, getattr(app.state, "mcp", None))
         except (APIError, GraphRecursionError) as exc:
             raise HTTPException(502, "模型没有完成本次任务。") from exc
 

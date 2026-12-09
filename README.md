@@ -52,18 +52,20 @@ Edit these entries in `.env` and replace the placeholder with your own key.
 
 ```dotenv
 COMMERCEPILOT_MODEL=deepseek-flash
+# Optional additional models on the same endpoint and key.
+# COMMERCEPILOT_MODEL_OPTIONS=deepseek-v4-pro
 COMMERCEPILOT_MODEL_BASE_URL=https://api.deepseek.com
 COMMERCEPILOT_MODEL_API_KEY=replace_with_your_own_key
 ```
 
-Start the API in a terminal with the database socket exported. Use an explicit `--env-file` option to load .env.
+Start the API in a terminal with the database socket exported. Use `--env-file` to load `.env`.
 
 ```bash
 export PGHOST="/tmp/commercepilot-retail-$(id -u)" PGPORT=55433
 uv run --locked --env-file .env uvicorn commercepilot.retail.api:create_app --factory --host 127.0.0.1 --port 8766
 ```
 
-Open **Operations chat** (运营问答) to see the configured model and its reported input, output, and total tokens since this server process started. Main-agent, research, and conversation-summary calls from the server all contribute. Calls without reported usage are shown separately. Restarting the server resets these counters. CLI processes and embedding requests have separate usage. Check the provider dashboard for billing.
+In **Operations chat** (运营问答), use the **Current model** (当前模型) selector above the conversation. Choose the default cloud model, an additional model configured in `COMMERCEPILOT_MODEL_OPTIONS` (comma-separated), or the offline demo. The selection applies to subsequent workbench questions. The adjacent counter shows the selected model’s reported input, output, and total tokens since the service started. Main-agent, research, and conversation-summary calls from the server all contribute to their respective model, and calls without reported usage appear separately. Restarting resets the counters. CLI processes and embedding requests track usage separately. Check the provider dashboard for billing.
 
 Git ignores `.env`. Keep the key on the server and commit only the empty template. Rotate a key in the provider console if it has been disclosed.
 

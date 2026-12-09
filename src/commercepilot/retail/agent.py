@@ -95,6 +95,7 @@ MODEL_QUESTION = Annotated[
 
 class Question(BaseModel):
     message: MODEL_QUESTION
+    model: Annotated[str, StringConstraints(min_length=1, max_length=200)] | None = None
 
 
 @dataclass(frozen=True)
@@ -468,13 +469,15 @@ class OperationsAgent:
         variant: AgentVariant | None = None,
         limits: HarnessLimits | None = None,
         usage: ModelUsage | None = None,
+        model: str | None = None,
     ):
         self.dsn = dsn
         self.variant = variant or os.getenv("COMMERCEPILOT_AGENT_VARIANT") or "baseline"
         if self.variant not in AGENT_VARIANTS:
             raise ValueError(f"Agent 模式应为 {', '.join(AGENT_VARIANTS)}。")
         self.limits = limits or HarnessLimits.from_env(multi=self.variant == "multi")
-        model = os.getenv("COMMERCEPILOT_MODEL")
+        if model is None:
+            model = os.getenv("COMMERCEPILOT_MODEL")
         self.model = model or "local-demo"
         self.usage = usage if usage is not None else ModelUsage()
         self.mode: Literal["demo", "model"] = "model" if model else "demo"
