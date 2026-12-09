@@ -19,6 +19,7 @@ from commercepilot.retail.decision_models import (
     Quote,
     Snapshot,
 )
+from commercepilot.retail.reconciliation import reconcile_research
 from commercepilot.retail.simulation import daily_demand, simulate_campaign
 from commercepilot.retail.validation import validate_proposal
 
@@ -314,3 +315,63 @@ def test_golden_optimizer_against_independent_exhaustive_reference(golden):
     assert custom["input_hash"] != result["input_hash"]
     assert custom["objective_scales"] == result["objective_scales"]
     assert custom["strategies"]["growth"]["weight_source"] == "request"
+
+
+def test_m6_conflict_cites_frozen_observations_and_preserves_engine_choices(golden):
+    from copy import deepcopy
+
+    snapshot, request = golden
+    decision = optimize_campaign(snapshot, request)
+    original = deepcopy(decision["strategies"])
+    reports = {
+        "market": {
+            "status": "ok",
+            "report_id": "market-report",
+            "facts": (
+                {
+                    "query_id": "market-query",
+                    "items": [{"sku": "LAP-A", "quote_source_id": "fixture:LAP-A"}],
+                },
+                {
+                    "query_id": "irrelevant",
+                    "items": [{"sku": "LAP-A", "quote_source_id": "different"}],
+                },
+            ),
+        },
+        "supply": {
+            "status": "ok",
+            "report_id": "supply-report",
+            "facts": (
+                {"query_id": "supply-query", "items": [{"sku": "LAP-A", "available_qty": 65}]},
+            ),
+        },
+        "business": {"status": "timeout", "limitations": ["研究超时。"]},
+    }
+    reconcile_research(decision, reports)
+    conflict = next(
+        item
+        for item in decision["conflicts"]
+        if item["sku"] == "LAP-A" and item["discount_bps"] == 1000 and item["promo_cap_qty"] == 65
+    )
+    assert conflict["unmet_demand_bps"] == 714
+    assert conflict["resolution"] == {
+        "action": "reject_market_match",
+        "reason": "高需求情景的关键 SKU 缺货率超过上限。",
+        "fallback_direction": "hold_regular_price",
+        "market_evidence_id": "fixture:LAP-A",
+        "market_research": [{"report_id": "market-report", "query_id": "market-query"}],
+        "supply_research": [{"report_id": "supply-report", "query_id": "supply-query"}],
+    }
+    assert decision["strategies"] == original
+    for strategy in decision["strategies"].values():
+        assert strategy["validation"]["passed"]
+        assert all(
+            (row["sku"], row["discount_bps"], row["promo_cap_qty"]) != ("LAP-A", 1000, 65)
+            for row in strategy["proposal"]["items"]
+        )
+    assert any("business-analyst" in warning for warning in decision["warnings"])
+
+    policy_conflict = {"status": "needs_review", "conflicts": [{"doc_id": "conflicting-policy"}]}
+    reconcile_research(policy_conflict, reports)
+    assert policy_conflict["status"] == "needs_review"
+    assert policy_conflict["conflicts"] == [{"doc_id": "conflicting-policy"}]

@@ -838,3 +838,182 @@ def test_m5_deep_harness_reuses_m4_checkpoint_reports_and_confirmation(
         assert _confirm(client, headers, original).status_code == 409
         approved = _confirm(client, headers, revised)
         assert approved.status_code == 200 and approved.json()["status"] == "approved"
+
+
+def test_m6_native_specialists_use_only_their_own_tools_and_fail_softly(
+    native_database, monkeypatch
+):
+    from contextlib import asynccontextmanager
+
+    from commercepilot.retail import specialist
+    from commercepilot.retail.research_contracts import ROLES
+
+    admin, app = native_database
+    database.seed(admin)
+    ingest_knowledge(admin, SNAPSHOT_ID)
+    question = "双十一跨品类大促，预算50万元，整体毛利至少15%"
+
+    @asynccontextmanager
+    async def without_market(dsn, *, role, **kwargs):
+        if role == "market":
+            raise TimeoutError
+        async with open_mcp(dsn, role=role, **kwargs) as client:
+            yield client
+
+    async def verify():
+        for role in ROLES:
+            async with open_mcp(app, role=role.domain) as client:
+                assert client.allowed == {"retrieve_knowledge", *role.operators}
+                discovery = await client.discover()
+                assert discovery["resources"] == discovery["prompts"] == []
+                with pytest.raises(ToolFailure, match="权限"):
+                    await client.call("optimize_campaign", {})
+                with pytest.raises(ToolFailure, match="领域"):
+                    await client.call(
+                        "retrieve_knowledge", {"query": "促销", "doc_type": "marketing"}
+                    )
+                if role.domain == "market":
+                    product = await client.call("get_product", {"sku": "LAP-A"})
+                    assert product["sku"] == "LAP-A" and "unit_cost_cents" not in product
+
+        agent = OperationsAgent(app, variant="multi")
+        async with open_mcp(app) as mcp:
+            simple = "最近30天键盘销量和库存"
+            reply = await agent.run_prepared(simple, check_question(simple), mcp)
+            assert reply["data"]["totals"]["units"] == 482
+            assert reply["harness"]["visible_tools"] == ["get_operating_metrics"]
+            assert reply["harness"]["subagent_calls"] == 0
+
+            monkeypatch.setattr(specialist, "open_mcp", without_market)
+            degraded = await agent.run_prepared(question, check_question(question), mcp)
+            assert degraded["status"] == "feasible"
+            reports = degraded["data"]["specialist_reports"]
+            assert {key: report["status"] for key, report in reports.items()} == {
+                "business": "ok",
+                "market": "timeout",
+                "supply": "ok",
+            }
+            assert reports["market"]["query_ids"] == ()
+            assert any("market-research" in text for text in degraded["data"]["warnings"])
+            assert all(
+                strategy["validation"]["passed"]
+                for strategy in degraded["data"]["strategies"].values()
+            )
+
+    asyncio.run(verify())
+
+
+def test_m6_golden_workflow_revises_and_refreshes_only_changed_research(
+    native_database, monkeypatch
+):
+    base_admin, base_app = native_database
+    dbname = "commercepilot_m6_" + uuid4().hex[:12]
+    admin, app = (make_conninfo(dsn, dbname=dbname) for dsn in (base_admin, base_app))
+    monkeypatch.setenv("COMMERCEPILOT_AGENT_VARIANT", "multi")
+    with psycopg.connect(base_admin, autocommit=True) as connection:
+        connection.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
+        try:
+            database.migrate(admin)
+            database.seed(admin)
+            ingest_knowledge(admin, SNAPSHOT_ID)
+            with TestClient(create_app(app)) as client:
+                owner = _owner_headers(client)
+                thread_id = _thread(client, owner)
+                first = _send(
+                    client,
+                    owner,
+                    thread_id,
+                    message="双十一跨品类大促，预算50万元，整体毛利至少15%",
+                )
+                assert first["status"] == "awaiting_confirmation"
+                assert first["harness"]["subagent_calls"] == 3
+                assert first["harness"]["peak_research_parallelism"] == 2
+                artifacts = client.get(f"/runs/{first['run_id']}/artifact", headers=owner).json()
+                assert all(row["subsidy_cents"] == 0 for row in artifacts["baseline"])
+                assert set(artifacts["strategies"]) == {"growth", "balanced", "profit"}
+                for strategy in artifacts["strategies"].values():
+                    assert strategy["validation"]["passed"]
+                    assert 0 <= strategy["max_subsidy_cents"] <= 50_000_000
+                    assert [row["scenario_id"] for row in strategy["scenarios"]] == [
+                        "low",
+                        "base",
+                        "high",
+                    ]
+                    assert all(row["margin_bps"] >= 1500 for row in strategy["scenarios"])
+                reports = artifacts["specialist_reports"]
+                assert {report["status"] for report in reports.values()} == {"ok"}
+                assert {report["snapshot_id"] for report in reports.values()} == {SNAPSHOT_ID}
+                starts = {
+                    e["parent_tool_call_id"]
+                    for e in first["harness"]["events"]
+                    if e["event"] == "research.started"
+                }
+                assert len(starts) == 3
+                assert {
+                    span["parent_tool_call_id"] for span in first["tool_spans"] if "domain" in span
+                } == starts
+                assert any(
+                    e["event"] == "skill.loaded" and e["path"] == SKILL_PATH
+                    for e in first["harness"]["events"]
+                )
+                assert {
+                    ref["domain"]: ref["action"] for ref in first["report_refs"]
+                } == dict.fromkeys(("business", "market", "supply", "marketing"), "computed")
+                foreign = _owner_headers(client)
+                assert (
+                    client.get(f"/runs/{first['run_id']}/reports", headers=foreign).status_code
+                    == 404
+                )
+
+                revised = _send(client, owner, thread_id, message="预算降到35万元，排除KEY-D")
+                assert revised["status"] == "awaiting_confirmation"
+                assert revised["harness"]["subagent_calls"] == 0
+                assert {ref["action"] for ref in revised["report_refs"]} == {"reused"}
+                new_artifact = client.get(
+                    f"/runs/{revised['run_id']}/artifact", headers=owner
+                ).json()
+                assert new_artifact["input_hash"] != artifacts["input_hash"]
+                assert new_artifact["request"]["budget_cents"] == 35_000_000
+                assert new_artifact["request"]["excluded_skus"] == ["KEY-D"]
+                assert _confirm(client, owner, first).status_code == 409
+
+                update = database.seed(admin, inventory_revision=True)["snapshot_id"]
+                ingest_knowledge(admin, update)
+                assert _confirm(client, owner, revised).status_code == 409
+                refreshed = _send(
+                    client,
+                    owner,
+                    thread_id,
+                    revision={"refresh_snapshot": True, "expected_requirements_version": 2},
+                )
+                assert refreshed["status"] == "awaiting_confirmation"
+                assert refreshed["snapshot_id"] == update
+                assert refreshed["harness"]["subagent_calls"] == 1
+                refs = client.get(f"/runs/{refreshed['run_id']}/reports", headers=owner).json()
+                assert {r["domain"]: r["action"] for r in refs} == {
+                    "business": "rebound",
+                    "market": "rebound",
+                    "supply": "computed",
+                    "marketing": "rebound",
+                }
+                reference = {r["domain"]: r for r in refs}
+                for role in ("business", "market", "supply"):
+                    evidence = reference[role]["report"]
+                    assert evidence["report_id"] == reference[role]["report_id"]
+                    assert (
+                        evidence["snapshot_id"] == evidence["task_scope"]["snapshot_id"] == update
+                    )
+                    if role != "supply":
+                        assert evidence["source_report_id"] == reports[role]["report_id"]
+                        assert evidence["query_ids"] == reports[role]["query_ids"]
+                assert (
+                    next(
+                        row["available_qty"]
+                        for row in reference["supply"]["report"]["facts"][0]["items"]
+                        if row["sku"] == "LAP-A"
+                    )
+                    == 30
+                )
+                assert _confirm(client, owner, refreshed).status_code == 200
+        finally:
+            connection.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
