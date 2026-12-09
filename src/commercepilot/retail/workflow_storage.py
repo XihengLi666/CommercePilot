@@ -89,6 +89,28 @@ def get_run(conn, owner: UUID, run_id: UUID) -> dict:
     return row
 
 
+def list_runs(conn, owner: UUID, limit: int, offset: int) -> list[dict]:
+    return conn.execute(
+        """
+        SELECT r.run_id, r.thread_id, r.created_at,
+               r.response->>'status' AS status, r.response->>'trace_id' AS trace_id,
+               r.response->>'agent_variant' AS agent_variant
+        FROM app.workflow_runs r JOIN app.operation_threads t USING (thread_id)
+        WHERE t.owner_id = %s ORDER BY r.created_at DESC,r.run_id LIMIT %s OFFSET %s
+        """, (owner, limit, offset),
+    ).fetchall()
+
+
+def save_feedback(conn, owner: UUID, run_id: UUID, rating: int, note: str) -> dict:
+    get_run(conn, owner, run_id)
+    feedback_id = uuid4()
+    conn.execute(
+        "INSERT INTO app.run_feedback (feedback_id,run_id,rating,note) VALUES (%s,%s,%s,%s)",
+        (feedback_id, run_id, rating, note),
+    )
+    return {"feedback_id": feedback_id, "run_id": run_id, "rating": rating}
+
+
 def get_artifact(conn, owner: UUID, run_id: UUID) -> dict | None:
     get_run(conn, owner, run_id)
     row = conn.execute(

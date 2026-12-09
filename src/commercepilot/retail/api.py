@@ -22,6 +22,7 @@ from commercepilot.retail.workflow_models import (
     Confirmation,
     PreferenceKey,
     PreferencesPatch,
+    RunFeedback,
     ThreadMessage,
     WorkflowConflict,
 )
@@ -31,7 +32,9 @@ from commercepilot.retail.workflow_storage import (
     create_thread,
     get_artifact,
     get_run,
+    list_runs,
     preferences,
+    save_feedback,
 )
 
 WEB_ROOT = Path(__file__).with_name("web")
@@ -127,6 +130,25 @@ def create_app(dsn: str | None = None) -> FastAPI:
     @app.post("/threads/{thread_id}/messages")
     def submit(thread_id: UUID, message: ThreadMessage, owner: Owner):
         return _reply(lambda: workflow.submit(owner, thread_id, message))
+
+    @app.get("/runs")
+    def runs(
+        owner: Owner, limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        def read():
+            with database.workflow_connection(dsn) as conn:
+                return {"runs": list_runs(conn, owner, limit, offset)}
+
+        return _reply(read)
+
+    @app.post("/runs/{run_id}/feedback", status_code=201)
+    def feedback(run_id: UUID, payload: RunFeedback, owner: Owner):
+        def write():
+            with database.workflow_connection(dsn) as conn:
+                return save_feedback(conn, owner, run_id, payload.rating, payload.note)
+
+        return _reply(write)
 
     @app.get("/runs/{run_id}")
     def run(run_id: UUID, owner: Owner):

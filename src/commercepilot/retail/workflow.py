@@ -621,6 +621,14 @@ class RetailWorkflow:
             started,
             read_snapshot(conn, snapshot_id),
             tuple(events),
+            status=status,
+            context={
+                "principal_id": state["owner_id"],
+                "thread_id": thread_id,
+                "agent_variant": self.agent.variant,
+                "model_id": getattr(self.agent.chat, "model_name", None) or "demo",
+                "config_hash": content_hash((output.get("harness") or {}).get("limits")),
+            },
         )
         response = {
             "run_id": str(run_id),
@@ -641,7 +649,12 @@ class RetailWorkflow:
             "tool_spans": data.get("tool_spans", []),
             "conflicts": data.get("conflicts", []),
             "warnings": data.get("warnings", []),
-            "trace_id": str(trace["run_id"]),
+            "trace_id": str(trace["run_id"]) if trace["trace_status"] == "recorded" else None,
+            "trace_status": trace["trace_status"],
+            "agent_trace_id": (
+                str(data["run_id"]) if data.get("trace_status") == "recorded"
+                and data.get("run_id") else None
+            ),
         }
         if reports := data.get("specialist_reports"):
             summary_fields = ("report_id", "status", "findings", "limitations", "query_ids")

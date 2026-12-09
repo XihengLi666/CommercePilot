@@ -1038,3 +1038,104 @@ def test_m6_golden_workflow_revises_and_refreshes_only_changed_research(
                 assert _confirm(client, owner, refreshed).status_code == 200
         finally:
             connection.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
+
+
+def test_m7_owner_scoped_run_listing_and_feedback(native_database):
+    admin, app = native_database
+    database.seed(admin)
+    with TestClient(create_app(app)) as client:
+        owner, other = _owner_headers(client), _owner_headers(client)
+        thread = _thread(client, owner)
+        run = _send(client, owner, thread, message="最近30天键盘销量")
+        feedback_url = f"/runs/{run['run_id']}/feedback"
+        assert client.get("/runs", headers=other).json() == {"runs": []}
+        assert client.post(feedback_url, headers=other, json={"rating": 4}).status_code == 404
+        assert client.post(feedback_url, headers=owner, json={"rating": 6}).status_code == 422
+        feedback = client.post(feedback_url, headers=owner, json={"rating": 4, "note": "模拟反馈"})
+        assert feedback.status_code == 201
+        listed = client.get("/runs?limit=1", headers=owner).json()["runs"]
+        assert listed[0]["run_id"] == run["run_id"]
+        assert listed[0]["trace_id"] == run["trace_id"]
+    with database.connect(admin) as conn:
+        row = conn.execute(
+            """
+            SELECT f.rating,r.status,r.principal_id FROM app.run_feedback f
+            JOIN app.workflow_runs w USING (run_id)
+            JOIN observability.runs r ON r.run_id=(w.response->>'trace_id')::uuid
+            WHERE f.feedback_id=%s
+            """,
+            (feedback.json()["feedback_id"],),
+        ).fetchone()
+    assert row["rating"] == 4 and row["status"] == "ok" and row["principal_id"]
+
+
+def test_m7_frozen_dataset_runner_budget_timeout_and_regression_review(native_database, tmp_path):
+    from commercepilot.eval_hub.dataset import import_dataset
+    from commercepilot.eval_hub.experiment import Budget, run_experiment
+    from commercepilot.eval_hub.repository import report_bad_case, update_bad_case
+
+    parent_admin, parent_app = native_database
+    dbname = "commercepilot_eval_test_" + uuid4().hex[:12]
+    admin, app = (make_conninfo(dsn, dbname=dbname) for dsn in (parent_admin, parent_app))
+    with psycopg.connect(parent_admin, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
+        try:
+            database.migrate(admin)
+            database.seed(admin)
+            original = Path("datasets/dev/v1.jsonl")
+            meta = import_dataset(admin, "dev", 1, original, "test review")
+            assert import_dataset(admin, "dev", 1, original, "test review") == meta
+            altered = tmp_path / "changed.jsonl"
+            altered.write_text(original.read_text().splitlines()[0] + "\n")
+            with pytest.raises(ValueError, match="冻结版本"):
+                import_dataset(admin, "dev", 1, altered, "test review")
+            with pytest.raises(ValueError, match="不同 split"):
+                import_dataset(admin, "holdout", 1, altered, "test review")
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), database.connect(app) as db:
+                db.execute("SELECT cases FROM evaluation.dataset_versions")
+
+            report = run_experiment(admin, app, "dev", 1, "baseline", case_id="dev_keyboard")
+            assert report["summary"]["statuses"] == {"passed": 1}
+            assert report["trials"][0]["trace_id"] and report["dataset_hash"] == meta["sha256"]
+            skipped = run_experiment(
+                admin,
+                app,
+                "dev",
+                1,
+                "baseline",
+                case_id="dev_golden",
+                budget=Budget(0, 0),
+            )
+            assert skipped["summary"]["coverage"] == 0
+            assert skipped["summary"]["success_rate"] is None
+            timed = run_experiment(
+                admin,
+                app,
+                "dev",
+                1,
+                "baseline",
+                case_id="dev_keyboard",
+                timeout=0.1,
+            )
+            assert timed["summary"]["statuses"] == {"timeout": 1}
+            assert timed["summary"]["success_rate"] == 0
+
+            bad = report_bad_case(
+                admin,
+                "timeout",
+                "验收中记录进程超时",
+                result_id=timed["trials"][0]["result_id"],
+            )
+            bad_id = bad["bad_case_id"]
+            with pytest.raises(ValueError, match="状态流转"):
+                update_bad_case(admin, bad_id, "verified")
+            update_bad_case(
+                admin, bad_id, "reviewed", reviewer="test review", root_cause="deadline"
+            )
+            import_dataset(admin, "regression", 1, Path("datasets/regression/v1.jsonl"), "review")
+            row = update_bad_case(
+                admin, bad_id, "regression_added", case_id="reg_grouped_revision_amount"
+            )
+            assert row["status"] == "regression_added"
+        finally:
+            conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))

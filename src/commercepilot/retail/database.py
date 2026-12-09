@@ -219,29 +219,38 @@ def record_run(
     started: datetime,
     snapshot: dict,
     events: tuple[tuple[str, dict], ...] = (),
+    *,
+    status: str = "ok",
+    context: dict | None = None,
 ) -> dict:
     run_id = uuid4()
     ended = datetime.now(UTC)
     trace_status = "recorded"
     metadata = {key: snapshot[key] for key in ("snapshot_id", "fixture_version")}
+    context = context or {}
     all_events = [("run.started", started, {})]
     all_events += [(name, ended, payload) for name, payload in events]
-    all_events.append(("run.completed", ended, {}))
+    all_events.append(("run.completed", ended, {"status": status}))
     try:
         with connect(dsn) as conn:
             conn.execute(
                 """
                 INSERT INTO observability.runs
-                    (run_id, component, started_at, ended_at, status, snapshot_id, fixture_version)
-                VALUES (%s, %s, %s, %s, 'ok', %s, %s)
+                    (run_id, component, started_at, ended_at, status, snapshot_id, fixture_version,
+                     principal_id, thread_id, agent_variant, model_id, config_hash)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     run_id,
                     component,
                     started,
                     ended,
+                    status,
                     metadata["snapshot_id"],
                     metadata["fixture_version"],
+                    *(context.get(key) for key in (
+                        "principal_id", "thread_id", "agent_variant", "model_id", "config_hash"
+                    )),
                 ),
             )
             for event, recorded, payload in all_events:

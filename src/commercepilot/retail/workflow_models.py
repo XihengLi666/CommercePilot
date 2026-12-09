@@ -59,3 +59,8 @@ BearerToken = Annotated[str, Field(min_length=32, max_length=128)]
 
 class WorkflowConflict(ValueError):
     pass
+
+
+class RunFeedback(StrictModel):
+    rating: int = Field(ge=1, le=5)
+    note: str = Field(default="", max_length=500)
