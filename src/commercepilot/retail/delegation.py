@@ -2,14 +2,11 @@ from asyncio import Semaphore
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from commercepilot.retail.decision_models import CampaignRequest
+from commercepilot.retail.harness import HarnessRun
 from commercepilot.retail.research_contracts import ResearchRole, eligible_roles
-
-if TYPE_CHECKING:
-    from commercepilot.retail.harness import HarnessRun
 
 
 @dataclass
@@ -18,7 +15,7 @@ class Delegation:
     snapshot_id: str
     owner: str | None
     request: CampaignRequest
-    harness: "HarnessRun"
+    harness: HarnessRun
     spans: list[dict]
     reports: dict[str, dict]
     slots: Semaphore = field(default_factory=lambda: Semaphore(2))
