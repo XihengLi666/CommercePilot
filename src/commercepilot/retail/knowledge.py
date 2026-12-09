@@ -168,6 +168,7 @@ def retrieve(
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         if as_of > read_snapshot(conn, snapshot_id)["as_of"]:
             raise ValueError("检索日期不可晚于冻结快照。")
+        # 向量和全文查询基于同一候选集，按冻结快照、有效日、知识领域和会话身份过滤。
         params = {
             "snapshot": snapshot_id,
             "as_of": as_of,
@@ -219,6 +220,7 @@ def fuse(dense: list[dict], sparse: list[dict], top_k: int, mode: RetrievalMode)
     for ranking in (dense, sparse):
         for rank, row in enumerate(ranking, 1):
             key = f"{row['doc_id']}:v{row['version']}:{row['chunk_index']}"
+            # 混合检索用倒数排名叠加信号，避免把量纲不同的向量相似度和全文分数直接相加。
             scores[key] += 1 / (60 + rank) if mode == "hybrid" else row["score"]
             entries[key] = row
     return [

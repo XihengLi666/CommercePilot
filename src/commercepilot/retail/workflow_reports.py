@@ -109,6 +109,7 @@ def specialist_fingerprints(conn, snapshot_id: str, request: CampaignRequest, ow
     categories = list(request.categories)
     args = (snapshot_id, categories)
 
+    # 哈希比较的是可见事实。排除行内的快照 ID 后，同一会话可把未变化的证据关联到新快照。
     def rows(table: str, sku_column: str = "sku"):
         query = sql.SQL(
             """

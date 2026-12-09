@@ -1,6 +1,6 @@
 # CommercePilot
 
-[简体中文](README.zh-CN.md) · [V4.1 specification](PROJECT_SPEC.md) · [Milestone log](docs/PROGRESS.md)
+[简体中文](README.zh-CN.md) · [V4.1 specification](PROJECT_SPEC.md) · [Milestone log](docs/PROGRESS.md) · [Repository file guide](docs/REPOSITORY_GUIDE.md)
 
 CommercePilot is a local decision simulator for a fictional electronics retailer. It answers sales and inventory questions, drafts single-SKU discounts, compares campaign strategies, revises plans, and replays simulated outcomes. Its fixed-seed snapshot covers four categories, 60 SKUs, and 180 days of history. Orders, traffic, inventory, competitors, policies, and evaluation cases are synthetic. Approval records a local decision. It never changes a business snapshot or performs a real transaction.
 

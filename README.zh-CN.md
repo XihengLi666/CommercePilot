@@ -1,6 +1,6 @@
 # CommercePilot · 电商大促智能决策平台
 
-[English](README.md) · [V4.1 项目规格](PROJECT_SPEC.md) · [交付进度](docs/PROGRESS.md)
+[English](README.md) · [V4.1 项目规格](PROJECT_SPEC.md) · [交付进度](docs/PROGRESS.md) · [逐文件导览](docs/REPOSITORY_GUIDE.md)
 
 CommercePilot 是自营数码电商的本地经营决策模拟器。工作台支持经营问答、常规直降、大促规划、策略比较、动态修订和模拟复盘。4 个品类、60 个 SKU 和 180 天业务历史由固定种子生成。仓库内的订单、流量、竞品价格、库存、政策与评测样本均为合成数据。输出为建议和本地草稿，确认不会产生交易或修改经营快照。
 

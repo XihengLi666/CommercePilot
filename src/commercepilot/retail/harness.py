@@ -223,6 +223,7 @@ def pinned_baseline_prompt(prompt: str):
 
 
 def _campaign_tools(run: HarnessRun, delegation) -> set[str]:
+    # 大促按计划、技能、主 Agent 取证和按需研究推进。每轮只开放当前阶段允许调用的工具。
     if not run.todos:
         return {"write_todos"}
     if SKILL_PATH not in run.loaded_files:
@@ -278,6 +279,8 @@ async def guarded_model_call(run, request, handler, permitted, *, actor="supervi
     if actor == "supervisor":
         run.visible_tools.update(names)
     run.note("model.started", call=call, actor=actor, tools=names)
+    # 主 Agent 和并行研究角色共享账本。先预留在途调用的输入和输出，再等待模型返回，
+    # 防止两个同时发出的调用分别读到同一笔剩余额度。
     run.input_reserved += estimate
     run.output_reserved += allocation
     try:

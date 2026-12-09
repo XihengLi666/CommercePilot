@@ -55,6 +55,7 @@ def config_for_run(admin, app, variant, case_id, repeats, timeout, live, retriev
         snapshot = latest_snapshot(conn)
     if snapshot["snapshot_id"] != SNAPSHOT_ID:
         raise ValueError("请为评测使用只含原始冻结经营快照的新数据库")
+    # 管理连接用于导入用例和写评测结果。子进程只拿到受限的业务应用连接。
     env = {
         key: value
         for key, value in os.environ.items()
@@ -108,6 +109,7 @@ def run_worker(case, config, env, timeout) -> dict:
         stderr=subprocess.DEVNULL,
         text=True,
         env=env,
+        # 新建进程组，超时时可一起结束工作进程和它启动的 MCP 子进程。
         start_new_session=True,
     ) as proc:
         try:

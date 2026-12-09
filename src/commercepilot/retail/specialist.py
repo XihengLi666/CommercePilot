@@ -294,7 +294,8 @@ def _native_child(role: ResearchRole, model, demo: bool):
                         as_of=coordinator.request.as_of,
                     ) as client:
                         context = ResearchContext(task, client)
-                        # The child receives only server-bound scope, never the parent's transcript.
+                        # 研究任务消息只包含服务端绑定的研究范围。
+                        # 研究事实由该角色自己的 MCP 客户端取得。
                         query = HumanMessage(json.dumps(task.scope, ensure_ascii=False))
                         await agent.ainvoke(
                             {"messages": [query]}, context=context, config={"recursion_limit": 12}
@@ -315,6 +316,8 @@ def _native_child(role: ResearchRole, model, demo: bool):
                 raise
             finally:
                 coordinator.active -= 1
+        # 研究超时也提交带状态和查询引用的报告，主流程据此降低证据置信度，
+        # 并继续检查促销方案的硬约束。
         probes = tuple(context.probes) if context else ()
         report = ReportEnvelope(
             task.task_id,

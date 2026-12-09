@@ -68,6 +68,7 @@ class ReferenceScales:
             self.gross_profit_cents,
             self.clearance_inventory_qty,
         )
+        # 金额和件数分别除以对应基准，再乘同一个公分母，排序时可直接比较整数。
         return (
             weights[0] * state.revenue[1] * profit * clearance
             + weights[1] * state.profit[1] * revenue * clearance
@@ -101,6 +102,7 @@ def _options(snapshot: Snapshot, request: CampaignRequest, policy: Policy):
             if offer.discount_bps and offer_issue(product, offer, policy, request):
                 continue
             price, subsidy = calculate_price(product.list_price_cents, offer.discount_bps)
+            # 搜索预占所有优惠名额用完时的最高补贴，保证预算不依赖某个情景的销量。
             reserve = subsidy * offer.promo_cap_qty
             if reserve > request.budget_cents:
                 continue
@@ -163,6 +165,7 @@ def _search(groups, request, reference, weights, width) -> tuple[State | None, d
             if option.reserve + state.reserve <= request.budget_cents
         ]
         examined += len(next_states)
+        # 等所有 SKU 加入后再按组合毛利硬约束筛选，后续高毛利商品可以弥补部分亏损。
         if step == len(groups):
             next_states = [
                 state
@@ -175,7 +178,7 @@ def _search(groups, request, reference, weights, width) -> tuple[State | None, d
             beam = next_states
         else:
             pruned = True
-            # Reserve part of the frontier for improving the weakest scenario margin.
+            # 约一半名额留给目标分高的候选，其余优先留给最差情景仍有较大毛利余量的候选。
             best = sorted(next_states, key=lambda s: _rank(s, reference, weights))[
                 : (width + 1) // 2
             ]
@@ -327,6 +330,7 @@ def optimize_campaign(
         profile: _search(groups, request, reference, profile_weights, beam_width)
         for profile, profile_weights in weights.items()
     }
+    # 合并各权重找到的可行组合，再按每套权重各自排序，允许策略采用同一个合规方案。
     feasible = [state for state, _ in searches.values() if state is not None]
     if state := _baseline_state(groups, request):
         feasible.append(state)
@@ -344,6 +348,7 @@ def optimize_campaign(
                 baseline,
             )
         else:
+            # 搜索一旦裁剪过候选，未找到方案只能说明这次没找到，完整搜索才可判定无解。
             strategy = {"status": "no_feasible_found" if search["truncated"] else "infeasible"}
         result["strategies"][profile] = {
             **strategy,

@@ -195,6 +195,7 @@ def create_server(
 
         return _checked(read)
 
+    # 服务端剔除该角色用不到的业务查询。提前返回使研究角色无法发现后续的运营工具、资源和提示。
     if not operations:
         specialist_tools = {operator for item in BY_DOMAIN.values() for operator in item.operators}
         for operator in specialist_tools - set(role_spec.operators):

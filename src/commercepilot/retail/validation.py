@@ -111,11 +111,13 @@ def validate_proposal(
         else:
             _, subsidy = calculate_price(product.list_price_cents, offer.discount_bps)
             reserved += subsidy * offer.promo_cap_qty
+    # 所有名额均被兑换时也必须在预算内，后续再逐个情景检查实际补贴。
     if reserved > request.budget_cents:
         issues.append("budget_exceeded_at_full_redemption")
     if issues:
         return Validation(tuple(issues), reserved)
 
+    # 从提案和冻结输入重新跑三种情景。搜索阶段保存的汇总分数仅用于排序。
     scenarios = simulate_campaign(snapshot, request, proposal.items)
     caps = {offer.sku: offer.promo_cap_qty for offer in proposal.items}
     for scenario in scenarios:

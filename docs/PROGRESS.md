@@ -1,5 +1,11 @@
 # CommercePilot 交付进度
 
+## 维护 · 逐文件导览与源码注释 · 2026-12-09
+
+- [仓库逐文件导览](REPOSITORY_GUIDE.md)覆盖 111 个 Git 跟踪文件，链接到实际路径，并提供大促试算、Agent 取证、动态修订和评测四条阅读路线。
+- 为 14 个 Python 模块解释预算预占、候选裁剪、库存扣减、证据权限、研究复用和评测隔离等关键约束。对比修改前后的 Python AST，结果一致。
+- `uv sync --locked`、`uv run --locked ruff check src tests`、`git diff --check` 和目录及链接核对均退出 0。最初的 Ruff 检查发现一行注释过长，拆行后通过。在独立原生 PostgreSQL 18.7、pgvector 0.8.7 上执行 `uv run --locked pytest -q`，最终退出 0，50 项通过。
+
 ## V4.1 M8 · 双语开源交付与干净检出验收 · 2026-12-09
 
 - 发布完整中英文 README、Apache 2.0 许可证和安全说明。README 覆盖架构、原生启动、Golden Demo、动态修订、评测、实验结果和产品限制。

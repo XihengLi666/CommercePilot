@@ -353,6 +353,7 @@ async def _campaign(
             "policy_evidence": await _campaign_policy(context),
         }
     )
+    # 优化参数来自应用已校验的活动请求。模型给出的方向保留为解释，三个 Agent 模式共用候选集。
     result = await context.call("optimize_campaign", {"request": request.model_dump(mode="json")})
     result["research"] = research
     if context.delegation:
@@ -597,6 +598,7 @@ class OperationsAgent:
                 "harness": run.report(),
                 "trace_id": trace["run_id"],
             }
+        # 业务响应以目标工具实际返回的结构化数据为准，模型的其他消息只用于编排和追踪。
         tool_result = next(
             (
                 item

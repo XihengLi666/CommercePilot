@@ -18,6 +18,7 @@ def ratio_bps(numerator: int, denominator: int) -> int | None:
 
 def daily_demand(product: Product, observed_days: int, scenario: int, discount_bps: int) -> int:
     config = product.demand
+    # 有历史时取观测窗口的日均成交量。无历史 SKU 使用需求配置中的日销量先验。
     daily_numerator = (
         product.completed_units if product.completed_units else config.zero_history_daily_bps
     )
@@ -94,12 +95,15 @@ def simulate_sku(
         expected_promo = round_half_up(promo_daily * factor, BPS)
         expected_regular = round_half_up(regular_daily * factor, BPS)
         promo_demand = min(cap, expected_promo)
-        # The promo portion uses promo_demand / promo_daily of this day. The rest uses list price.
+        # 按优惠需求占当天预计优惠需求的比例分配时段，剩余时段按原价日需求折算。
+        # 当优惠额度已经用完时，当天的需求全部按原价计算。
         regular_demand = (
             round_half_up(expected_regular * (expected_promo - promo_demand), expected_promo)
             if promo_demand
             else expected_regular
         )
+        # 每天先预留安全库存，优惠成交优先占用可售量。
+        # 两种成交都消耗库存，优惠额度只扣实际优惠成交件数。
         sellable = inventory - product.safety_qty
         promo_qty = min(promo_demand, sellable)
         regular_qty = min(regular_demand, sellable - promo_qty)

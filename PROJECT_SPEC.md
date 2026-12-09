@@ -216,6 +216,8 @@ LangGraph 管理外部请求状态、路由、版本、校验、人工确认；D
 
 ## 5. 仓库结构
 
+以下目录用于规划。当前检出的文件及其用途见[仓库逐文件导览](docs/REPOSITORY_GUIDE.md)。
+
 ```text
 commercepilot/
   AGENTS.md

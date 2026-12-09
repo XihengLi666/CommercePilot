@@ -125,6 +125,7 @@ def seed(
             """,
             (snapshot_id, AS_OF, VERSION, Jsonb(versions), SEED, checksum),
         ).fetchone()
+        # 同一快照 ID 对应同一份输入。重复导入时核对内容哈希，发现变化就要求更新快照版本。
         if result is None:
             current = conn.execute(
                 "SELECT checksum FROM business.business_snapshots WHERE snapshot_id = %s",

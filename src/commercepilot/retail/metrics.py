@@ -105,6 +105,7 @@ def _ratio(numerator: int, denominator: int | None, scale: int) -> int | None:
 
 
 def _sale_bounds(as_of: date, days: int) -> dict:
+    # 以 Asia/Shanghai 午夜切出本期和等长前期，统一用左闭右开的窗口匹配成交时间。
     end = as_of + timedelta(days=1)
     start = end - timedelta(days=days)
     previous_start = start - timedelta(days=days)

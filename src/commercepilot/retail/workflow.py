@@ -172,6 +172,7 @@ class RetailWorkflow:
         with locked_thread(self.dsn, owner, thread_id) as conn, workflow_connection(self.dsn) as cp:
             graph = self._graph(conn, PostgresSaver(cp))
             config = {"configurable": {"thread_id": str(thread_id)}}
+            # 在同一会话的锁内先恢复中断前未完成的工作，再用消息 ID 查重，避免重复写入结果。
             self._recover(graph, config)
             if cached := self._cached(conn, thread_id, event):
                 return cached
@@ -251,6 +252,7 @@ class RetailWorkflow:
     def _prepare(self, conn, state: FlowState) -> dict:
         event = ThreadMessage.model_validate(state["event"])
         latest = latest_snapshot(conn)
+        # 新会话从最新快照开始，后续消息沿用该快照，直到客户端明确要求刷新。
         snapshot_id = state.get("snapshot_id") or latest["snapshot_id"]
         snapshot = read_snapshot(conn, snapshot_id)
         version = state.get("requirements_version", 0)
@@ -443,6 +445,7 @@ class RetailWorkflow:
 
     @staticmethod
     def _advance(conn, thread_id: UUID, version: int) -> None:
+        # 版本前移、旧草稿失效和历史响应的状态更新在同一事务完成。
         with conn.transaction():
             conn.execute(
                 """
@@ -786,6 +789,7 @@ class RetailWorkflow:
                 return get_run(conn, owner, run_id)["response"]
             if proposal["status"] != "pending":
                 raise WorkflowConflict("提案已处理，无法更改确认结果。")
+            # 批准前复核经营快照、政策和方案，随后恢复等待确认的同一份检查点。
             if confirmation.approved:
                 self._revalidate(conn, proposal, owner)
             checkpoint = graph.get_state(config)
@@ -848,6 +852,7 @@ class RetailWorkflow:
 
     def _approval(self, conn, state: FlowState) -> dict:
         pending = state["pending"]
+        # LangGraph 首次执行到这里时持久化等待状态。确认接口恢复图后，interrupt 返回提交的决定。
         response = Confirmation.model_validate(interrupt(pending))
         if (
             str(response.proposal_id) != pending["proposal_id"]

@@ -18,6 +18,7 @@ def metric(name: str, passed: bool, *, actual=None, expected=None, hard=False) -
 
 
 def reference_sales(dsn: str, case: Case) -> dict:
+    # 用独立 SQL 从完成订单复算销量和金额，与应用返回的经营指标进行交叉核对。
     scope = case.expected.sales.scope
     with connect(dsn) as conn:
         return conn.execute(
