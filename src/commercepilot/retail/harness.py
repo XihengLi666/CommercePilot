@@ -338,7 +338,8 @@ class HarnessGuard(AgentMiddleware):
             request = request.override(
                 system_message=SystemMessage(
                     content_blocks=[*blocks, {"type": "text", "text": extra}]
-                )
+                ),
+                tool_choice="task",
             )
         return await guarded_model_call(run, request, handler, permitted)
 
