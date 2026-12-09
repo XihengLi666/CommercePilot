@@ -239,8 +239,11 @@ def _campaign_tools(run: HarnessRun, delegation) -> set[str]:
         return uncollected
     if not ({HISTORY_REPORT, POLICY_REPORT} & run.loaded_files):
         return {"read_file"}
-    if delegation and delegation.pending:
-        return {"task"}
+    if delegation:
+        if delegation.pending:
+            return {"task"}
+        if any(BY_NAME[name].domain not in delegation.reports for name in delegation.dispatched):
+            return set()
     return {"plan_campaign"}
 
 
@@ -327,7 +330,7 @@ class HarnessGuard(AgentMiddleware):
         run = context.harness
         permitted = {context.intent.tool_name}
         if run.variant != "baseline" and context.intent.tool_name == "plan_campaign":
-            permitted = _campaign_tools(run, context.delegation)
+            permitted = _campaign_tools(run, context.delegation if run.variant == "multi" else None)
         if "task" in permitted:
             extra = PENDING_ROLES + ", ".join(context.delegation.pending)
             prompt = request.system_message
@@ -347,7 +350,7 @@ class HarnessGuard(AgentMiddleware):
         name, args = call["name"], call["args"]
         allowed = {context.intent.tool_name}
         if run.variant != "baseline" and context.intent.tool_name == "plan_campaign":
-            allowed = _campaign_tools(run, context.delegation)
+            allowed = _campaign_tools(run, context.delegation if run.variant == "multi" else None)
         reason = None
         role = None
         if name == "task" and name in allowed:

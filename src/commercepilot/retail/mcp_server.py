@@ -155,6 +155,8 @@ def create_server(
                 ).fetchone()
                 if not row:
                     raise LookupError("快照内未找到该商品。")
+                if not operations:
+                    row.pop("unit_cost_cents")
                 return {"snapshot_id": snapshot_id, **row}
 
         return _checked(read)

@@ -36,6 +36,7 @@ class ResearchContext:
     task: ResearchTask
     client: RetailMcp
     probes: list[dict] = field(default_factory=list)
+    tool_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     focus: tuple[str, ...] = ()
     submitted: bool = False
     model_calls: int = 0
@@ -171,7 +172,10 @@ class ResearchGuard(AgentMiddleware):
         context.task.coordinator.harness.consume_tool()
         if request.tool_call["name"] not in {"probe_research", "submit_findings"}:
             raise ToolFailure("FORBIDDEN", "角色没有调用此工具的权限。")
-        return await handler(request)
+        async with context.tool_lock:
+            if context.submitted:
+                raise ToolFailure("RESEARCH_CLOSED", "角色已提交报告。")
+            return await handler(request)
 
 
 class ResearchDemoModel(BaseChatModel):
