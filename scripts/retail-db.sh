@@ -24,7 +24,8 @@ case "${1:-}" in
                 --locale=C --auth-local=trust --auth-host=scram-sha-256
         fi
         if ! "$pg_bin/pg_ctl" -D "$data" status >/dev/null; then
-            "$pg_bin/pg_ctl" -D "$data" -l "$state/postgres.log" -w \
+            # Match initdb's locale even when the login shell has no locale variables.
+            LC_ALL=C "$pg_bin/pg_ctl" -D "$data" -l "$state/postgres.log" -w \
                 -o "-h '' -k $socket -p $port -c shared_buffers=32MB -c max_connections=12" start
         fi
         exists="$("$pg_bin/psql" -X -h "$socket" -p "$port" -U "$role" -d postgres -Atc \
