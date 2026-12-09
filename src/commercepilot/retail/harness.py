@@ -120,10 +120,18 @@ class HarnessRun:
     input_tokens: int = 0
     output_tokens: int = 0
     reported_usage_calls: int = 0
+    input_reserved: int = 0
+    output_reserved: int = 0
+    usage_by_actor: dict[str, dict] = field(default_factory=dict)
     started: float = field(default_factory=perf_counter)
 
     def note(self, event: str, **payload) -> None:
         self.events.append({"event": event, **payload})
+
+    def consume_tool(self) -> None:
+        if self.tool_calls >= self.limits.tool_calls:
+            raise HarnessStop("TOOL_CALL_LIMIT", "本次运行达到工具调用上限。")
+        self.tool_calls += 1
 
     def consume_mcp(self) -> None:
         if self.mcp_calls >= self.limits.mcp_calls:
@@ -151,6 +159,7 @@ class HarnessRun:
             "cost": {"status": "unknown"}
             if cost is None
             else {"status": "estimated", "cny_micros": cost},
+            "usage_by_actor": self.usage_by_actor,
             "duration_ms": round((perf_counter() - self.started) * 1000, 3),
             "visible_tools": sorted(self.visible_tools),
             "loaded_files": sorted(self.loaded_files),
@@ -210,6 +219,83 @@ def _campaign_tools(run: HarnessRun) -> set[str]:
     return {"plan_campaign"}
 
 
+async def guarded_model_call(run, request, handler, permitted, *, actor="supervisor"):
+    tools = [tool for tool in request.tools if getattr(tool, "name", None) in permitted]
+    names = sorted(tool.name for tool in tools)
+    estimate = count_tokens_approximately(
+        [request.system_message, *request.messages] if request.system_message else request.messages,
+        tools=tools,
+    )
+    limits = run.limits
+    if run.model_calls >= limits.model_calls:
+        raise HarnessStop("MODEL_CALL_LIMIT", "本次运行达到模型调用上限。")
+    if run.input_tokens + run.input_reserved + estimate > limits.input_tokens:
+        raise HarnessStop("INPUT_TOKEN_LIMIT", "本次运行达到模型输入 token 上限。")
+    allocation = min(
+        limits.per_call_output_tokens,
+        limits.output_tokens - run.output_tokens - run.output_reserved,
+    )
+    if allocation <= 0:
+        raise HarnessStop("OUTPUT_TOKEN_LIMIT", "本次运行达到模型输出 token 上限。")
+    estimated = limits.estimate_cost(
+        run.input_tokens + run.input_reserved + estimate,
+        run.output_tokens + run.output_reserved + allocation,
+    )
+    if limits.max_cost_micros is not None and estimated > limits.max_cost_micros:
+        raise HarnessStop("COST_LIMIT", "下一次模型调用的预计费用超出运行上限。")
+    run.model_calls += 1
+    call = run.model_calls
+    if actor == "supervisor":
+        run.visible_tools.update(names)
+    run.note("model.started", call=call, actor=actor, tools=names)
+    run.input_reserved += estimate
+    run.output_reserved += allocation
+    try:
+        response = await handler(
+            request.override(
+                tools=tools,
+                model_settings={**(request.model_settings or {}), "max_tokens": allocation},
+            )
+        )
+    finally:
+        run.input_reserved -= estimate
+        run.output_reserved -= allocation
+    model_response = getattr(response, "model_response", response)
+    replies = model_response.result if hasattr(model_response, "result") else [model_response]
+    messages = [message for message in replies if isinstance(message, AIMessage)]
+    usage = [message.usage_metadata for message in messages if message.usage_metadata]
+    actual_input = sum(item["input_tokens"] for item in usage) if usage else estimate
+    actual_output = (
+        sum(item["output_tokens"] for item in usage)
+        if usage
+        else count_tokens_approximately(messages)
+    )
+    run.input_tokens += actual_input
+    run.output_tokens += actual_output
+    run.reported_usage_calls += bool(usage)
+    totals = run.usage_by_actor.setdefault(
+        actor, {"model_calls": 0, "input_tokens": 0, "output_tokens": 0}
+    )
+    totals["model_calls"] += 1
+    totals["input_tokens"] += actual_input
+    totals["output_tokens"] += actual_output
+    run.note(
+        "model.completed",
+        call=call,
+        actor=actor,
+        input_tokens=actual_input,
+        output_tokens=actual_output,
+        reported=bool(usage),
+        requested_tools=[call["name"] for message in messages for call in message.tool_calls],
+    )
+    if run.input_tokens > limits.input_tokens or run.output_tokens > limits.output_tokens:
+        raise HarnessStop("TOKEN_LIMIT", "实际模型用量超过运行上限，结果已阻断。")
+    charged = limits.estimate_cost(run.input_tokens, run.output_tokens)
+    if limits.max_cost_micros is not None and charged > limits.max_cost_micros:
+        raise HarnessStop("COST_LIMIT", "按实际 token 计算的预计费用已超出上限。")
+    return response
+
+
 class HarnessGuard(AgentMiddleware):
     async def awrap_model_call(self, request, handler):
         context = request.runtime.context
@@ -217,70 +303,12 @@ class HarnessGuard(AgentMiddleware):
         permitted = {context.intent.tool_name}
         if run.variant == "deep_single" and context.intent.tool_name == "plan_campaign":
             permitted = _campaign_tools(run)
-        tools = [tool for tool in request.tools if getattr(tool, "name", None) in permitted]
-        names = sorted(tool.name for tool in tools)
-        estimate = count_tokens_approximately(
-            [request.system_message, *request.messages]
-            if request.system_message
-            else request.messages,
-            tools=tools,
-        )
-        limits = run.limits
-        if run.model_calls >= limits.model_calls:
-            raise HarnessStop("MODEL_CALL_LIMIT", "本次运行达到模型调用上限。")
-        if run.input_tokens + estimate > limits.input_tokens:
-            raise HarnessStop("INPUT_TOKEN_LIMIT", "本次运行达到模型输入 token 上限。")
-        allocation = min(limits.per_call_output_tokens, limits.output_tokens - run.output_tokens)
-        if allocation <= 0:
-            raise HarnessStop("OUTPUT_TOKEN_LIMIT", "本次运行达到模型输出 token 上限。")
-        estimated = limits.estimate_cost(
-            run.input_tokens + estimate, run.output_tokens + allocation
-        )
-        if limits.max_cost_micros is not None and estimated > limits.max_cost_micros:
-            raise HarnessStop("COST_LIMIT", "下一次模型调用的预计费用超出运行上限。")
-        run.model_calls += 1
-        run.visible_tools.update(names)
-        run.note("model.started", call=run.model_calls, tools=names)
-        response = await handler(
-            request.override(
-                tools=tools,
-                model_settings={**(request.model_settings or {}), "max_tokens": allocation},
-            )
-        )
-        model_response = getattr(response, "model_response", response)
-        replies = model_response.result if hasattr(model_response, "result") else [model_response]
-        messages = [message for message in replies if isinstance(message, AIMessage)]
-        usage = [message.usage_metadata for message in messages if message.usage_metadata]
-        actual_input = sum(item["input_tokens"] for item in usage) if usage else estimate
-        actual_output = (
-            sum(item["output_tokens"] for item in usage)
-            if usage
-            else count_tokens_approximately(messages)
-        )
-        run.input_tokens += actual_input
-        run.output_tokens += actual_output
-        run.reported_usage_calls += bool(usage)
-        run.note(
-            "model.completed",
-            call=run.model_calls,
-            input_tokens=actual_input,
-            output_tokens=actual_output,
-            reported=bool(usage),
-            requested_tools=[call["name"] for message in messages for call in message.tool_calls],
-        )
-        if run.input_tokens > limits.input_tokens or run.output_tokens > limits.output_tokens:
-            raise HarnessStop("TOKEN_LIMIT", "实际模型用量超过运行上限，结果已阻断。")
-        charged = limits.estimate_cost(run.input_tokens, run.output_tokens)
-        if limits.max_cost_micros is not None and charged > limits.max_cost_micros:
-            raise HarnessStop("COST_LIMIT", "按实际 token 计算的预计费用已超出上限。")
-        return response
+        return await guarded_model_call(run, request, handler, permitted)
 
     async def awrap_tool_call(self, request, handler):
         context = request.runtime.context
         run = context.harness
-        if run.tool_calls >= run.limits.tool_calls:
-            raise HarnessStop("TOOL_CALL_LIMIT", "本次运行达到工具调用上限。")
-        run.tool_calls += 1
+        run.consume_tool()
         call = request.tool_call
         name, args = call["name"], call["args"]
         allowed = {context.intent.tool_name}
