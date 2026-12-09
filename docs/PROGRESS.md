@@ -1,5 +1,33 @@
 # CommercePilot 交付进度
 
+## V4.1 M6 · 三个按需研究子 Agent · 2026-12-09
+
+- 新增 `multi`。跨两个及以上类目、至少三天的大促，通过 Deep Agents 原生 `task` 委托经营分析、市场研究和供应链。角色使用独立上下文、只读 MCP 工具和版本化 Skill，固定在主 Agent 的同一个冻结快照。营销历史、政策和 Promotion Planning Skill 由主 Agent 处理。
+- 主子角色共享运行预算，峰值并发二。一次有明确缺口的补查后提交报告。父工具调用、查询、引用、耗时和用量进入 trace。角色超时会留下结构化报告和降级提示，确定性校验通过的草稿仍可进入本地确认。
+- 四 SKU 手算测试中，笔记本跟价且开放 65 件优惠导致乐观情景缺货率为 714 基点，超过 500 基点上限。结果拒绝该优惠，引用竞品查询与供应查询，并保留原价方向。
+- Golden Demo 通过 60 SKU、50 万元、七天、组合毛利率至少 15% 的验收。预算降至 35 万元并排除 `KEY-D` 后，三位专家调用从 3 次降为 0 次，旧提案确认返回 409。独立库存更新将 `LAP-A` 从 65 件改为 30 件，刷新后只重跑供应链；经营、市场和营销报告显式重新绑定，新提案可确认。
+
+同快照离线对照 18/18 通过，真实 Qwen Plus 对照 6/6 通过。三种模式的合规方案及情景数值一致。真实对照中三种模式的简单经营查询均为 1 次模型调用、1 次 MCP 调用、0 次委托，均返回 482 件。
+
+| Qwen Plus 大促单次样本 | 模型／MCP 调用 | 输入／输出 token | 子任务／峰值并行 | 端到端耗时 |
+| --- | ---: | ---: | ---: | ---: |
+| `baseline` | 1／3 | 584／33 | 0／0 | 2.73 秒 |
+| `deep_single` | 6／3 | 11,976／576 | 0／0 | 16.43 秒 |
+| `multi` | 16／6 | 23,965／783 | 3／2 | 22.65 秒 |
+
+`multi` 的输入 token 中，主 Agent 为 16,372，经营分析为 2,337，市场研究为 2,688，供应链为 2,568。三份报告均为 `ok`。单次真实对照衡量的是该样本的编排成本，延迟与成功率的分布留到 M7 评估。
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `uv run --locked python "$test_dir/sdk_probe.py"` | 退出 0。两个原生编译子任务均执行，最小子图的消息与父级隔离，运行上下文正确传入。 |
+| `uv run --locked python -m commercepilot migrate`、`seed`、`knowledge-ingest` | 隔离测试库和对照库均通过。原生 PostgreSQL 18.7、pgvector 0.8.7。首次配置对照库时漏传管理员 DSN，退出 1；补传后退出 0。 |
+| `uv run --locked python -m commercepilot ask --agent multi '双十一跨品类大促，预算50万元，整体毛利至少15%'` | 离线退出 0，三份报告成功、峰值并行二，三种策略均通过。 |
+| `uv run --locked python -m commercepilot seed-inventory-revision`、`knowledge-ingest --snapshot-id retail-v1-2026-10-31-inventory-v2` | 均退出 0，成功导入并索引固定的库存修订快照。 |
+| `uv run --locked python -m commercepilot harness-compare --trials 3`（离线）及 `--trials 1`（Qwen Plus） | 最终结果见上。早期云端试跑发现模型提前请求后续工具以及角色达到查询上限，分阶段固定工具选择和报告提交后重跑。 |
+| `uv sync --locked`、`uv run --locked pytest -q --tb=short`（设置隔离库 DSN）、`uv run --locked ruff check src tests`、`git diff --check` | 均退出 0，47 项通过。开发中一次工作流依赖查询触及 PostgreSQL 语句时限，改用有限窗口日聚合；另一次运行暴露 SDK 在运行时解析类型的要求，改为实际导入后重跑。 |
+
+M6 交付。M7 继续独立 Eval Hub、更多标注用例、受控消融和延迟分布评估。[M6 ADR](adr/0009-native-specialist-delegation.md) · [M6 学习笔记](learning/08-specialist-delegation.md)
+
 ## V4.1 M5 · Deep Agents 单运营 Harness · 2026-12-09
 
 - 以 `deepagents==0.7.46` 实现可选 `deep_single`，保留 M4 基线默认入口。大促使用原生待办、按需读取 Promotion Planning Skill、查询历史活动和营销政策、在隔离虚拟文件中保存及回读资料，再交给同一个确定性引擎。两种模式共用 Skill v1.0.0 与候选域。
