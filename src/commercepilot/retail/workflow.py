@@ -648,6 +648,8 @@ class RetailWorkflow:
             "tool": output.get("tool"),
             "agent_mode": output.get("mode"),
             "agent_variant": output.get("agent_variant", self.agent.variant),
+            "model": self.agent.model,
+            "question": event.message,
             "harness": output.get("harness"),
             "model_usage": output.get("model_usage"),
             "artifact_ref": str(run_id) if document is not None else None,

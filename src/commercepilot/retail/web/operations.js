@@ -1,6 +1,6 @@
 const $ = selector => document.querySelector(selector);
 const labels = { laptop: "笔记本", monitor: "显示器", phone: "手机", keyboard: "键盘" };
-const titles = { overview: "经营总览", assistant: "运营问答", promotion: "直降试算" };
+const titles = { overview: "经营总览", assistant: "运营问答", promotion: "直降试算", quality: "质量与评测" };
 const integer = new Intl.NumberFormat("zh-CN");
 const yuan = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
 const num = value => value == null ? "未知" : integer.format(value);
@@ -16,19 +16,59 @@ function node(tag, content = "", className = "") {
   return el;
 }
 
-async function request(path, body) {
-  const options = { signal: AbortSignal.timeout(20000) };
+async function request(path, body, headers = {}) {
+  const options = { signal: AbortSignal.timeout(20000), headers };
   if (body) {
     options.method = "POST";
-    options.headers = { "Content-Type": "application/json" };
+    options.headers = { ...headers, "Content-Type": "application/json" };
     options.body = JSON.stringify(body);
   }
   const response = await fetch(path, options);
   const data = await response.json();
   if (!response.ok) {
-    throw new Error(typeof data.detail === "string" ? data.detail : "请检查输入参数。");
+    const error = new Error(typeof data.detail === "string" ? data.detail : "请检查输入参数。");
+    error.status = response.status;
+    throw error;
   }
   return data;
+}
+
+const sessionKey = "commercepilot.session";
+let sessionCreation;
+
+async function sessionToken() {
+  const existing = localStorage.getItem(sessionKey);
+  if (existing) return existing;
+  sessionCreation ??= request("/sessions", {}).then(({ token }) => {
+    localStorage.setItem(sessionKey, token);
+    return token;
+  }).finally(() => { sessionCreation = undefined; });
+  return sessionCreation;
+}
+
+async function sessionRequest(path, body) {
+  const token = await sessionToken();
+  const send = value => request(path, body, { Authorization: "Bearer " + value });
+  try {
+    return await send(token);
+  } catch (error) {
+    if (error.status !== 401) throw error;
+    if (localStorage.getItem(sessionKey) === token) localStorage.removeItem(sessionKey);
+    return send(await sessionToken());
+  }
+}
+
+let qualityModule;
+async function showQuality(runId) {
+  const page = $("#page-quality");
+  try {
+    qualityModule ??= import(page.dataset.module).then(({ initQuality }) =>
+      initQuality({ request, sessionRequest, node, notice, num, show }));
+    (await qualityModule)(runId);
+  } catch {
+    qualityModule = undefined;
+    notice($("#run-list-status"), "质量与评测页面加载失败，请刷新工作台。", true);
+  }
 }
 
 function notice(el, content, error = false) {
@@ -36,13 +76,14 @@ function notice(el, content, error = false) {
   el.dataset.error = String(error);
 }
 
-function show(view) {
+function show(view, runId) {
   for (const key of Object.keys(titles)) {
     $("#page-" + key).hidden = key !== view;
     $("[data-view=" + key + "]").setAttribute("aria-pressed", String(key === view));
   }
   $("#page-title").textContent = titles[view];
   if (view === "assistant") refreshModelStatus();
+  if (view === "quality") showQuality(runId);
 }
 
 for (const button of document.querySelectorAll("[data-view]")) {
@@ -268,7 +309,7 @@ async function ask(question) {
   messages.append(node("p", question, "message user"), pending);
   messages.scrollTop = messages.scrollHeight;
   try {
-    const reply = await request("/operations/ask", { message: question, model: model || undefined });
+    const reply = await sessionRequest("/operations/ask", { message: question, model: model || undefined });
     let answer = reply.message;
     if (reply.tool === "get_operating_metrics") answer = summarizeMetrics(reply.data);
     if (reply.tool === "plan_campaign") answer = campaignMessage(reply);
@@ -284,6 +325,12 @@ async function ask(question) {
     } else {
       if (reply.defaults?.length) answer += "\n" + reply.defaults.join("；") + "。";
       messages.append(node("p", answer, "message assistant"));
+    }
+    if (reply.run_id) {
+      const record = node("button", "查看本次运行与反馈", "run-link");
+      record.type = "button";
+      record.addEventListener("click", () => show("quality", reply.run_id));
+      messages.append(record);
     }
   } catch (error) {
     messages.append(node("p", error.message || "查询失败。", "message error"));

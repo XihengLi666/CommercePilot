@@ -96,6 +96,7 @@
 | [`index.html`](../src/commercepilot/retail/web/index.html) | 组织经营总览、运营问答和直降试算三个页面区域。 |
 | [`operations.css`](../src/commercepilot/retail/web/operations.css) | 定义工作台视觉样式、状态反馈和窄屏布局。 |
 | [`operations.js`](../src/commercepilot/retail/web/operations.js) | 调用运营 API，处理筛选、问答、表单和图表渲染。 |
+| [`quality.js`](../src/commercepilot/retail/web/quality.js) | 呈现运行筛选、反馈、评测报告、逐题对照、Trace 与 Bad Case 跳转。 |
 
 ### 评测与失败回归
 
@@ -108,6 +109,7 @@
 | [`evaluators.py`](../src/commercepilot/eval_hub/evaluators.py) | 用独立 SQL 和规则检查销量、金额、约束、情景、证据与研究质量。 |
 | [`experiment.py`](../src/commercepilot/eval_hub/experiment.py) | 建立隔离评测环境，控制预算、超时和子进程，保存逐次结果并对照报告。 |
 | [`repository.py`](../src/commercepilot/eval_hub/repository.py) | 持久化 Bad Case 审核状态，读取评测报告和跨组件运行事件。 |
+| [`review.py`](../src/commercepilot/eval_hub/review.py) | 检查独立评测库的只读身份，查询评测摘要、用例输入、回归记录和关联 Trace。 |
 | [`runner.py`](../src/commercepilot/eval_hub/runner.py) | 提供评测 CLI，支持导入、运行、指定用例重跑、报告导出和 Bad Case 审核。 |
 | [`worker.py`](../src/commercepilot/eval_hub/worker.py) | 执行单次评测，创建独立会话并收集工作流、检索或权限检查的结果。 |
 
@@ -129,6 +131,7 @@
 | [`002_knowledge_index.sql`](../migrations/retail/002_knowledge_index.sql) | 创建知识分块、向量和全文索引的存储表及读取权限。 |
 | [`003_workflow.sql`](../migrations/retail/003_workflow.sql) | 创建本地会话、工作流线程、运行产物、研究报告和提案表。 |
 | [`004_data_eval_hub.sql`](../migrations/retail/004_data_eval_hub.sql) | 为轨迹补充关联字段，新增反馈、版本化数据集、评测结果及 Bad Case 表。 |
+| [`005_quality_workbench.sql`](../migrations/retail/005_quality_workbench.sql) | 开放会话反馈读取，引入独立评测审核角色和只读视图。 |
 
 ### 模拟数据样本
 

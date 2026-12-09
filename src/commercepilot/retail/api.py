@@ -1,9 +1,10 @@
+import asyncio
 import os
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import psycopg
@@ -14,6 +15,12 @@ from fastapi.staticfiles import StaticFiles
 from langgraph.errors import GraphRecursionError
 from openai import APIError
 
+from commercepilot.eval_hub.review import (
+    check_review_connection,
+    review_overview,
+    review_report,
+    review_trace,
+)
 from commercepilot.retail import database, operations
 from commercepilot.retail.agent import OperationsAgent, Question
 from commercepilot.retail.mcp_client import open_mcp
@@ -34,9 +41,11 @@ from commercepilot.retail.workflow_storage import (
     create_thread,
     get_artifact,
     get_run,
+    list_feedback,
     list_runs,
     preferences,
     save_feedback,
+    save_workbench_run,
 )
 
 WEB_ROOT = Path(__file__).with_name("web")
@@ -73,7 +82,7 @@ def create_app(dsn: str | None = None) -> FastAPI:
     scheme = HTTPBearer(auto_error=False)
     page = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
     # Cache each asset by content so a refreshed page never loads an older script.
-    for asset in ("operations.css", "operations.js"):
+    for asset in ("operations.css", "operations.js", "quality.js"):
         version = sha256((WEB_ROOT / asset).read_bytes()).hexdigest()[:12]
         path = f"/assets/{asset}"
         page = page.replace(path, f"{path}?v={version}")
@@ -82,6 +91,14 @@ def create_app(dsn: str | None = None) -> FastAPI:
         return _reply(lambda: authenticate(dsn, credentials.credentials if credentials else ""))
 
     Owner = Annotated[UUID, Depends(session_owner)]
+
+    def review_database() -> str:
+        review_dsn = os.getenv("COMMERCEPILOT_EVAL_REVIEW_DSN")
+        if not review_dsn:
+            raise HTTPException(503, "尚未连接评测库。请按 README 配置评测只读连接。")
+        return _reply(lambda: check_review_connection(review_dsn))
+
+    ReviewDatabase = Annotated[str, Depends(review_database)]
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -133,14 +150,33 @@ def create_app(dsn: str | None = None) -> FastAPI:
         }
 
     @app.post("/operations/ask")
-    async def ask(question: Question):
+    async def ask(
+        question: Question,
+        credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(scheme)],
+    ):
         selected = agents.get(question.model) if question.model is not None else agent
         if selected is None:
             raise HTTPException(422, "所选模型未配置，请刷新工作台后重试。")
+        owner = await asyncio.to_thread(session_owner, credentials) if credentials else None
+        client = getattr(app.state, "mcp", None)
+        failed = False
         try:
-            return await selected.aask(question.message, getattr(app.state, "mcp", None))
+            reply = await selected.aask(question.message, client)
         except (APIError, GraphRecursionError) as exc:
-            raise HTTPException(502, "模型没有完成本次任务。") from exc
+            failed = True
+            reply = {"status": "error", "error_type": type(exc).__name__,
+                     "message": "模型没有完成本次任务。"}
+        if owner is not None:
+            run_id = await asyncio.to_thread(
+                _reply, lambda: save_workbench_run(
+                    dsn, owner, question.message, selected.model, selected.variant,
+                    getattr(client, "snapshot_id", None), reply,
+                ),
+            )
+            reply["run_id"] = run_id
+        if failed:
+            raise HTTPException(502, reply["message"])
+        return reply
 
     @app.post("/sessions", status_code=201)
     def new_session():
@@ -162,11 +198,21 @@ def create_app(dsn: str | None = None) -> FastAPI:
     def runs(
         owner: Owner, limit: Annotated[int, Query(ge=1, le=100)] = 20,
         offset: Annotated[int, Query(ge=0)] = 0,
+        status: Annotated[str | None, Query(max_length=40)] = None,
+        model: Annotated[str | None, Query(max_length=200)] = None,
+        agent_variant: Annotated[str | None, Query(max_length=40)] = None,
     ):
         def read():
             with database.workflow_connection(dsn) as conn:
-                return {"runs": list_runs(conn, owner, limit, offset)}
+                return {"runs": list_runs(conn, owner, limit, offset, status=status,
+                                          model=model, agent_variant=agent_variant)}
+        return _reply(read)
 
+    @app.get("/runs/{run_id}/feedback")
+    def feedback_list(run_id: UUID, owner: Owner):
+        def read():
+            with database.workflow_connection(dsn) as conn:
+                return {"feedback": list_feedback(conn, owner, run_id)}
         return _reply(read)
 
     @app.post("/runs/{run_id}/feedback", status_code=201)
@@ -247,5 +293,25 @@ def create_app(dsn: str | None = None) -> FastAPI:
     @app.delete("/memory/preferences")
     def delete_preference(key: PreferenceKey, owner: Owner):
         return _reply(lambda: preferences(dsn, owner, delete=key))
+
+    @app.get("/quality/evaluations")
+    def evaluations(review_dsn: ReviewDatabase, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return _reply(lambda: review_overview(review_dsn))
+
+    @app.get("/quality/evaluations/{run_id}")
+    def evaluation(run_id: UUID, review_dsn: ReviewDatabase, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return _reply(lambda: review_report(review_dsn, run_id))
+
+    @app.get("/quality/evaluation-results/{result_id}/trace")
+    def evaluation_trace(
+        result_id: UUID, review_dsn: ReviewDatabase, response: Response,
+        source: Literal["workflow", "agent"] = "workflow",
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return _reply(lambda: review_trace(review_dsn, result_id, source, limit, offset))
 
     return app

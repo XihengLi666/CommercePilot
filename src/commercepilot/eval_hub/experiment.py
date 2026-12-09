@@ -61,7 +61,9 @@ def config_for_run(admin, app, variant, case_id, repeats, timeout, live, retriev
         for key, value in os.environ.items()
         if key
         not in {
+            "COMMERCEPILOT_DATA_ADMIN_DSN",
             "COMMERCEPILOT_EVAL_ADMIN_DSN",
+            "COMMERCEPILOT_EVAL_REVIEW_DSN",
             "COMMERCEPILOT_RETAIL_ADMIN_DSN",
             "COMMERCEPILOT_RETAIL_DSN",
             "COMMERCEPILOT_EVAL_APP_DSN",

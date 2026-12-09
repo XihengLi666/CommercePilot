@@ -33,6 +33,7 @@ def offline_model(monkeypatch):
     monkeypatch.delenv("COMMERCEPILOT_MODEL_OPTIONS", raising=False)
     monkeypatch.delenv("COMMERCEPILOT_AGENT_VARIANT", raising=False)
     monkeypatch.delenv("COMMERCEPILOT_EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("COMMERCEPILOT_EVAL_REVIEW_DSN", raising=False)
 
 
 @pytest.fixture(scope="module")
@@ -1060,6 +1061,20 @@ def test_m7_owner_scoped_run_listing_and_feedback(native_database):
         listed = client.get("/runs?limit=1", headers=owner).json()["runs"]
         assert listed[0]["run_id"] == run["run_id"]
         assert listed[0]["trace_id"] == run["trace_id"]
+        feedback_list = client.get(feedback_url, headers=owner).json()["feedback"]
+        assert feedback_list[0]["note"] == "模拟反馈"
+        assert client.get(feedback_url, headers=other).status_code == 404
+        question = "最近30天键盘销量和库存怎么样？"
+        quick = client.post("/operations/ask", headers=owner, json={"message": question}).json()
+        history = client.get("/runs", headers=owner, params={
+            "model": "local-demo", "agent_variant": "baseline", "status": "ok",
+        }).json()["runs"]
+        assert history[0]["run_id"] == quick["run_id"]
+        assert history[0]["question"] == question
+        detail = client.get(f"/runs/{quick['run_id']}", headers=owner).json()
+        assert detail["facts"]["units"] == 482 and detail["tool_spans"] and detail["trace_id"]
+        assert client.get(f"/runs/{quick['run_id']}", headers=other).status_code == 404
+        assert client.get("/quality/evaluations").status_code == 503
     with database.connect(admin) as conn:
         row = conn.execute(
             """
@@ -1073,7 +1088,9 @@ def test_m7_owner_scoped_run_listing_and_feedback(native_database):
     assert row["rating"] == 4 and row["status"] == "ok" and row["principal_id"]
 
 
-def test_m7_frozen_dataset_runner_budget_timeout_and_regression_review(native_database, tmp_path):
+def test_m7_frozen_dataset_runner_budget_timeout_and_regression_review(
+    native_database, tmp_path, monkeypatch
+):
     from commercepilot.eval_hub.dataset import import_dataset
     from commercepilot.eval_hub.experiment import Budget, run_experiment
     from commercepilot.eval_hub.repository import report_bad_case, update_bad_case
@@ -1141,6 +1158,35 @@ def test_m7_frozen_dataset_runner_budget_timeout_and_regression_review(native_da
                 admin, bad_id, "regression_added", case_id="reg_grouped_revision_amount"
             )
             assert row["status"] == "regression_added"
+
+            review = make_conninfo(admin, user="commercepilot_eval_review")
+            with database.connect(review) as db:
+                count = db.execute("SELECT count(*) AS n FROM evaluation.review_datasets")
+                assert count.fetchone()["n"] == 2
+            for denied in (
+                "SELECT cases FROM evaluation.dataset_versions",
+                "UPDATE evaluation.bad_cases SET status='verified' WHERE false",
+            ):
+                with database.connect(review) as db:
+                    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                        db.execute(denied)
+                    db.rollback()
+            monkeypatch.setenv("COMMERCEPILOT_EVAL_REVIEW_DSN", review)
+            with TestClient(create_app(parent_app)) as client:
+                dashboard = client.get("/quality/evaluations").json()
+                assert len(dashboard["runs"]) == 3 and len(dashboard["datasets"]) == 2
+                assert dashboard["bad_cases"][0]["status"] == "regression_added"
+                details = client.get(f"/quality/evaluations/{report['eval_run_id']}").json()
+                assert details["inputs"]["dev_keyboard"]["turns"][0]["message"]
+                assert "expected" not in details["inputs"]["dev_keyboard"]
+                assert details["trials"][0]["metrics"][0]["actual"] == "ok"
+                result_id = details["trials"][0]["result_id"]
+                url = f"/quality/evaluation-results/{result_id}/trace"
+                assert client.get(url).json()["run"]["run_id"] == details["trials"][0]["trace_id"]
+                assert client.get(url, params={"source": "agent"}).json()["events"]
+                assert client.get(f"/quality/evaluations/{uuid4()}").status_code == 404
+                monkeypatch.setenv("COMMERCEPILOT_EVAL_REVIEW_DSN", admin)
+                assert client.get("/quality/evaluations").status_code == 422
         finally:
             conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
 

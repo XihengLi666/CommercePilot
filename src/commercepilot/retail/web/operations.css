@@ -99,6 +99,46 @@ td small { display: block; color: var(--muted); margin-top: 2px; }
 .result-totals { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .result-totals .kpi { padding: 10px; }
 
+.quality-nav { display: flex; gap: 7px; width: fit-content; padding: 4px; background: #e7efe7; border: 1px solid var(--line); border-radius: 10px; }
+.quality-nav button { border: 0; border-radius: 6px; background: transparent; color: var(--muted); padding: 8px 12px; font-size: 13px; font-weight: 680; }
+.quality-nav button[aria-pressed="true"] { color: #fff; background: var(--accent); }
+.quality-status { margin: 12px 0 8px; }
+.quality-tags, .quality-actions { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+.quality-tags:not(:empty) { margin-bottom: 12px; }
+.quality-actions:not(:empty) { margin-top: 10px; }
+.quality-table td { padding-block: 10px; }
+.quality-table td:first-child, .quality-table td:has(pre) { white-space: normal; min-width: 125px; }
+.run-link { display: inline-block; width: fit-content; max-width: 100%; border: 0; background: transparent; color: var(--accent); text-align: left; font-weight: 680; font-size: inherit; padding: 3px 0; overflow-wrap: anywhere; }
+.run-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.messages .run-link { font-size: 12px; margin: -3px 0 4px 4px; }
+.quality-badge { display: inline-block; padding: 4px 7px; border-radius: 5px; background: #eaf0e9; color: #3d5448; font: 650 11px system-ui, sans-serif; white-space: nowrap; }
+.quality-badge[data-tone="good"] { background: #e0efe1; color: #245236; }
+.quality-badge[data-tone="error"] { background: #f8e9e4; color: #8d3525; }
+#page-quality, #page-quality .page, .quality-detail, .quality-block { grid-template-columns: minmax(0, 1fr); }
+.quality-detail, .quality-block { display: grid; gap: 12px; }
+.quality-detail .panel-header, .quality-block .panel-header, .quality-detail h2 { margin-bottom: 0; }
+.quality-detail h3, .quality-block h3 { margin: 0; font-size: 14px; }
+.quality-detail > label { width: fit-content; }
+.quality-block { padding-top: 13px; border-top: 1px solid var(--line); }
+.quality-heading h2, .quality-answer { overflow-wrap: anywhere; }
+.quality-answer { font-size: 14px; white-space: pre-wrap; }
+.quality-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; margin: 0; }
+.quality-stats > div { padding: 9px 10px; background: #eef4ec; border: 1px solid var(--line); border-radius: 8px; }
+.quality-stats dt, .quality-meta dt { color: var(--muted); font-size: 12px; }
+.quality-stats dd { margin: 4px 0 0; font-size: 18px; font-weight: 720; font-variant-numeric: tabular-nums; }
+.quality-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 0; align-items: baseline; }
+.quality-meta dd { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.quality-list { padding-left: 20px; margin: 0; list-style-position: outside; font-size: 13px; overflow-wrap: anywhere; }
+.quality-list li + li { margin-top: 6px; }
+.quality-feedback { display: grid; grid-template-columns: minmax(65px, 100px) minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.quality-feedback textarea { resize: vertical; }
+.quality-feedback > p { grid-column: 1 / -1; }
+.quality-case { display: grid; gap: 9px; padding: 12px; margin-top: 8px; background: #f3f7f1; border: 1px solid var(--line); border-radius: 9px; }
+.quality-case h2 { font-size: 14px; margin: 0; }
+#page-quality pre { max-width: min(410px, 70vw); max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 11px; }
+#page-quality summary { cursor: pointer; color: var(--accent); }
+.quality-block .table-scroll { margin-top: 8px; }
+
 @media (max-width: 1020px) {
   .shell { grid-template-columns: 180px minmax(0, 1fr); }
   .sidebar { padding-inline: 12px; }
@@ -118,4 +158,7 @@ td small { display: block; color: var(--muted); margin-top: 2px; }
   .filter-status { width: 100%; margin: 0; }
   .panel { padding: 12px; }
   .filters select { min-width: 101px; }
+  .quality-feedback { grid-template-columns: 1fr; }
+  .quality-feedback select, .quality-feedback button { width: fit-content; }
+  .quality-meta { column-gap: 8px; }
 }

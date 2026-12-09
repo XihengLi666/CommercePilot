@@ -16,6 +16,7 @@
       <button type="button" data-view="overview" aria-pressed="true"><span aria-hidden="true">▥</span> 经营总览</button>
       <button type="button" data-view="assistant" aria-pressed="false"><span aria-hidden="true">◇</span> 运营问答</button>
       <button type="button" data-view="promotion" aria-pressed="false"><span aria-hidden="true">％</span> 直降试算</button>
+      <button type="button" data-view="quality" aria-pressed="false"><span aria-hidden="true">☷</span> 质量与评测</button>
     </nav>
     <div class="sidebar-footer"><span class="status-dot" aria-hidden="true"></span><span>固定种子模拟数据</span><a href="/docs">API 文档 ↗</a></div>
   </aside>
@@ -125,6 +126,59 @@
           <header class="panel-header"><div><h2>直降草稿</h2><p>预算、可售库存和单品毛利校验</p></div></header>
           <div id="promotion-result" class="promotion-result" aria-live="polite"><p class="quiet">填写条件后生成试算结果。</p></div>
         </section>
+      </div>
+    </section>
+    <section id="page-quality" class="page" data-module="/assets/quality.js" hidden aria-labelledby="page-title">
+      <nav class="quality-nav" aria-label="质量与评测导航">
+        <button type="button" data-quality="runs" aria-pressed="true">运行与反馈</button>
+        <button type="button" data-quality="eval" aria-pressed="false">评测与回归</button>
+      </nav>
+
+      <div id="quality-runs" class="page">
+        <section class="panel" aria-labelledby="run-heading">
+          <header class="panel-header"><h2 id="run-heading">我的运行</h2><button id="refresh-runs" class="secondary" type="button">刷新</button></header>
+          <form id="run-filters" class="filters" aria-label="筛选运行">
+            <label>状态<select name="status">
+              <option value="">全部状态</option><option value="ok">成功</option><option value="draft">草稿</option>
+              <option value="feasible">有可行方案</option><option value="awaiting_confirmation">待确认</option>
+              <option value="needs_input">待补充</option><option value="error">失败</option><option value="timeout">超时</option>
+              <option value="infeasible">不可行</option><option value="no_feasible_found">未找到可行方案</option>
+            </select></label>
+            <label>模型<input name="model" list="quality-models" type="search" maxlength="200" placeholder="全部模型"></label>
+            <datalist id="quality-models"></datalist>
+            <label>Agent 模式<select name="agent_variant">
+              <option value="">全部模式</option><option value="baseline">baseline</option>
+              <option value="deep_single">deep_single</option><option value="multi">multi</option>
+            </select></label>
+            <button class="secondary" type="submit">筛选</button>
+          </form>
+          <p id="run-list-status" class="quiet quality-status" role="status"></p>
+          <div id="run-list" class="table-scroll"></div>
+          <div id="run-pages" class="quality-actions" hidden>
+            <button id="run-prev" class="secondary" type="button">上一页</button>
+            <button id="run-next" class="secondary" type="button">下一页</button>
+          </div>
+          <button id="quality-ask" class="secondary" type="button" hidden>去运营问答</button>
+        </section>
+        <section id="run-detail" class="panel quality-detail" tabindex="-1" hidden aria-label="运行详情"></section>
+      </div>
+
+      <div id="quality-eval" class="page" hidden>
+        <section class="panel" aria-labelledby="eval-heading">
+          <header class="panel-header"><h2 id="eval-heading">评测运行</h2><button id="refresh-evals" class="secondary" type="button">刷新</button></header>
+          <div id="eval-datasets" class="quality-tags" aria-label="已导入的数据集"></div>
+          <form id="eval-filters" class="filters" aria-label="筛选评测">
+            <label>数据集<select name="dataset"><option value="">全部数据集</option></select></label>
+            <label>Agent 模式<select name="variant">
+              <option value="">全部模式</option><option value="baseline">baseline</option>
+              <option value="deep_single">deep_single</option><option value="multi">multi</option>
+            </select></label>
+          </form>
+          <p id="eval-list-status" class="quiet quality-status" role="status"></p>
+          <div id="eval-list" class="table-scroll"></div>
+        </section>
+        <section id="eval-detail" class="panel quality-detail" tabindex="-1" hidden aria-label="评测详情"></section>
+        <section id="bad-cases" class="panel" hidden aria-label="Bad Case 回归记录"></section>
       </div>
     </section>
   </main>

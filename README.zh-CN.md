@@ -198,6 +198,18 @@ uv run --locked python -m commercepilot.eval_hub.runner run --dataset regression
 `bad-case-update` 推进审核、回归收录、修复和验证。命令、实测与限制见
 [M7 学习笔记](docs/learning/09-data-eval-hub.md)。
 
+## 质量与评测
+
+在本机工作台左侧打开 **质量与评测**。先在「运营问答」发送一个问题，再点回复下的 **查看本次运行与反馈**。可以核对模型、Agent 模式、快照、工具查询 ID 和 token，然后给这次运行评分。浏览器保存本地会话令牌，运行和反馈随会话归属。登录时使用的 API 会话也可以继续用原有接口查询自己的运行。
+
+「评测与回归」使用上节准备好的独立评测库。升级已有数据库时，在相同 PostgreSQL socket 下运行 `uv run --locked python -m commercepilot migrate` 更新经营库，运行 `uv run --locked python -m commercepilot.eval_hub.runner prepare` 更新已配置的评测库。将下面一行加入本机 `.env`，然后按快速启动的 `--env-file .env` 方式重启工作台。数据库名与实际使用的评测库一致。
+
+```dotenv
+COMMERCEPILOT_EVAL_REVIEW_DSN='dbname=commercepilot_eval_local user=commercepilot_eval_review'
+```
+
+CLI 跑完后，在「评测与回归」点 **刷新**，选一条评测，再点具体用例。可以核对期望和实际值、查看两种 Trace，并从已有 Bad Case 进入失败评测和验证结果。工作台使用只读审核角色读取报告。启动评测和推进审核状态仍使用 CLI。预算千分位的案例和命令见 [M7 学习笔记](docs/learning/09-data-eval-hub.md#实际回归--预算千分位)。
+
 ## 验证与停止
 
 真实 SQL 集成测试使用独立数据库。首次测试前创建专用数据库并配置连接。两条测试 DSN 均需设置，否则 PostgreSQL 集成测试会跳过。

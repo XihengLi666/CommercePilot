@@ -45,6 +45,10 @@ uv run --locked python -m commercepilot.eval_hub.runner bad-case-update "$BAD_CA
   --result-id "$PASSED_RESULT_ID"
 ```
 
+## 在工作台复查修复
+
+本机的「质量与评测」可从 Bad Case 直接打开失败运行与通过的回归，并逐项查看期望、实际和关联 Trace。用约定的冻结快照分别执行原提交 `b15edfc` 和修复提交 `90cf2d7`，确认前者返回 `needs_input`，后者返回 `awaiting_confirmation`。只有 CLI 审核流程确认是修复提交上的通过结果后，才显示「已验证」。把执行和审核分开后，同一份报告也能用于终端复现和网页复查。
+
 ## 实测对照
 
 macOS 原生 PostgreSQL 18.7、pgvector 0.8.7，固定快照 `retail-v1-2026-10-31`。基线离线开发集

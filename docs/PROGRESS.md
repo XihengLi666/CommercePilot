@@ -1,5 +1,19 @@
 # CommercePilot 交付进度
 
+## 维护 · 质量与评测工作台 · 2026-12-10
+
+- 左侧新增「质量与评测」，包含运行筛选、详情、工具轨迹与反馈，以及评测报告、逐题期望和实际值、Trace 及 Bad Case 回归链接。
+- 运营问答继续独立执行，每条问答写入当前浏览器会话的运行列表。评测页通过新审核角色只读访问独立评测库，评测执行和审核动作沿用 CLI。配置见 [README](../README.zh-CN.md#质量与评测)，隔离设计见 [ADR](adr/0010-isolated-data-eval-hub.md#工作台只读评测)。
+- 本机加载 `dev:v1`、`holdout:v1`、`regression:v1`，并在独立库复现了预算千分位失败，验证修复、建立 Bad Case 后标记为已验证。独立问答和评测验收使用离线模型。[复查笔记](learning/09-data-eval-hub.md#在工作台复查修复)
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `uv sync --locked`、`uv run --locked ruff check src tests`、`node --check`（两个前端模块）、`git diff --check` | 最终均退出 0。Ruff 最初提示两行测试过长，调整后通过。 |
+| `uv run --locked pytest -q --tb=short`（原生 PostgreSQL 18 + pgvector 隔离实例） | 退出 0，51 项通过。另单跑两项 M7 接口集成测试，退出 0。 |
+| `uv run --locked python -m commercepilot migrate` 与 `uv run --locked python -m commercepilot.eval_hub.runner prepare` / `datasets-import` | 分别完成经营库迁移和独立评测库准备，退出 0。 |
+| `runner run --dataset regression:v1 --case reg_grouped_revision_amount --agent baseline`（各自 Git worktree） | `b15edfc` 退出 1，实际为 `needs_input`。`90cf2d7` 退出 0，为 `awaiting_confirmation`。`bad-case-create` 与四次 `bad-case-update` 均退出 0。 |
+| `node --input-type=module -`（Chrome DevTools） | 最终退出 0。验证记录、筛选、提交反馈、失败与通过报告及两条 Trace。首次移动端检查发现详情网格溢出，收紧网格列后 390 px 下通过。 |
+
 ## 维护 · 工作台模型选择与用量显示 · 2026-12-10
 
 - 「运营 Agent」标题下增加模型选择与用量栏。工作台请求按服务端配置的模型列表路由，切换后使用对应的用量计数器。持久会话继续使用服务端默认模型。[设计记录](adr/0011-deepseek-model-usage.md)

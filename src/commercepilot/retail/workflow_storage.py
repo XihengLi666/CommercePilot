@@ -89,15 +89,62 @@ def get_run(conn, owner: UUID, run_id: UUID) -> dict:
     return row
 
 
-def list_runs(conn, owner: UUID, limit: int, offset: int) -> list[dict]:
+def list_runs(conn, owner: UUID, limit: int, offset: int, *,
+              status: str | None = None, model: str | None = None,
+              agent_variant: str | None = None) -> list[dict]:
     return conn.execute(
         """
         SELECT r.run_id, r.thread_id, r.created_at,
-               r.response->>'status' AS status, r.response->>'trace_id' AS trace_id,
-               r.response->>'agent_variant' AS agent_variant
+               r.response->>'question' AS question, r.response->>'status' AS status,
+               r.response->>'trace_id' AS trace_id, r.response->>'model' AS model,
+               r.response->>'agent_variant' AS agent_variant, r.response->>'tool' AS tool
         FROM app.workflow_runs r JOIN app.operation_threads t USING (thread_id)
-        WHERE t.owner_id = %s ORDER BY r.created_at DESC,r.run_id LIMIT %s OFFSET %s
-        """, (owner, limit, offset),
+        WHERE t.owner_id = %(owner)s
+          AND (%(status)s::text IS NULL OR r.response->>'status' = %(status)s)
+          AND (%(model)s::text IS NULL OR r.response->>'model' = %(model)s)
+          AND (%(agent)s::text IS NULL OR r.response->>'agent_variant' = %(agent)s)
+        ORDER BY r.created_at DESC, r.run_id LIMIT %(limit)s OFFSET %(offset)s
+        """, dict(owner=owner, status=status, model=model, agent=agent_variant,
+                  limit=limit, offset=offset),
+    ).fetchall()
+
+
+def save_workbench_run(dsn: str, owner: UUID, question: str, model: str, variant: str,
+                       snapshot_id: str | None, reply: dict) -> UUID:
+    run_id, thread_id = uuid4(), uuid4()
+    data = reply.get("data") or {}
+    response = {
+        "run_id": run_id, "thread_id": thread_id, "question": question, "model": model,
+        "agent_variant": variant, "snapshot_id": data.get("snapshot_id") or snapshot_id,
+        "status": reply.get("status", "error"), "message": reply.get("message"),
+        "error_type": reply.get("error_type"), "tool": reply.get("tool"),
+        "trace_id": reply.get("trace_id") or (
+            data.get("run_id") if data.get("trace_status") == "recorded" else None
+        ),
+        "tool_spans": data.get("tool_spans", []), "model_usage": reply.get("model_usage"),
+        "report_refs": [], "specialist_reports": data.get("specialist_reports"),
+        "facts": data.get("totals"),
+    }
+    with workflow_connection(dsn) as conn, conn.transaction():
+        # Quick questions retain independent execution, with one owned run per question.
+        conn.execute(
+            "INSERT INTO app.operation_threads (thread_id, owner_id) VALUES (%s, %s)",
+            (thread_id, owner),
+        )
+        conn.execute(
+            "INSERT INTO app.workflow_runs (run_id, thread_id, request_hash, response) "
+            "VALUES (%s, %s, %s, %s)",
+            (run_id, thread_id, sha256(question.encode()).hexdigest(),
+             Jsonb(jsonable_encoder(response))),
+        )
+    return run_id
+
+
+def list_feedback(conn, owner: UUID, run_id: UUID) -> list[dict]:
+    get_run(conn, owner, run_id)
+    return conn.execute(
+        "SELECT feedback_id, rating, note, created_at FROM app.run_feedback "
+        "WHERE run_id=%s ORDER BY created_at DESC, feedback_id LIMIT 100", (run_id,),
     ).fetchall()
 
 

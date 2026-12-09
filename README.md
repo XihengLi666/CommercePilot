@@ -114,6 +114,18 @@ uv run --locked pytest -q
 uv run --locked ruff check src tests
 ```
 
+## Quality and evaluation workbench
+
+Open **Quality and evaluation** (质量与评测) in the local workbench. Ask a question in Operations chat, then select **View this run and feedback** (查看本次运行与反馈). The Runs page lists questions from the browser's local session and shows their model, snapshot, tool calls, and feedback.
+
+To show evaluations, prepare the isolated database described above and configure its read-only review connection in `.env` before starting the API with `--env-file .env`:
+
+```dotenv
+COMMERCEPILOT_EVAL_REVIEW_DSN='dbname=commercepilot_eval_local user=commercepilot_eval_review'
+```
+
+For existing databases, run `uv run --locked python -m commercepilot migrate` for the operations database and `uv run --locked python -m commercepilot.eval_hub.runner prepare` for the configured evaluation database. Run evaluations and update Bad Cases through the CLI. Refresh **Evaluations and regressions** (评测与回归) to review dataset versions, expected and observed values, and traces. Existing Bad Cases link to the failing and verified runs.
+
 ## Results and limits
 
 - The [M7 evaluation](docs/learning/09-data-eval-hub.md) passed 20 development, 40 frozen holdout, and one regression case offline. The regression used an observed failure involving comma-grouped CNY amounts and verified the fix through the same workflow.
