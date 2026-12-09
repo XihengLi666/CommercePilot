@@ -902,6 +902,27 @@ def test_m6_native_specialists_use_only_their_own_tools_and_fail_softly(
 
     asyncio.run(verify())
 
+    monkeypatch.setenv("COMMERCEPILOT_AGENT_VARIANT", "multi")
+    with TestClient(create_app(app)) as client:
+        owner = _owner_headers(client)
+        thread_id = _thread(client, owner)
+        first = _send(client, owner, thread_id, message=question)
+        assert first["status"] == "awaiting_confirmation"
+        reports = client.get(f"/runs/{first['run_id']}/reports", headers=owner).json()
+        assert next(r["report"]["status"] for r in reports if r["domain"] == "market") == "timeout"
+
+        monkeypatch.setattr(specialist, "open_mcp", open_mcp)
+        revised = _send(client, owner, thread_id, message="预算降到35万元，排除KEY-D")
+        assert revised["status"] == "awaiting_confirmation"
+        assert revised["specialist_reports"]["market"]["status"] == "ok"
+        assert revised["harness"]["subagent_calls"] == 1
+        assert {ref["domain"]: ref["action"] for ref in revised["report_refs"]} == {
+            "business": "reused",
+            "market": "computed",
+            "supply": "reused",
+            "marketing": "reused",
+        }
+
 
 def test_m6_golden_workflow_revises_and_refreshes_only_changed_research(
     native_database, monkeypatch
