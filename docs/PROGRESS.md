@@ -1,5 +1,19 @@
 # CommercePilot 交付进度
 
+## 维护 · DeepSeek 接入与工作台模型用量 · 2026-12-10
+
+- 通过现有 OpenAI 兼容适配器接入 `deepseek-flash`。工作台在「运营问答」展示当前模型和进程内累计 token。计数依据服务商回执，重启归零，缺回执单独计数。
+- 中英文 README 提供本机 `.env` 配置和启动步骤，提交的 `.env.example` 保留空白配置。密钥文件仅在本机，Git 已忽略。
+- 学习记录与统计口径见 [ADR 0011](adr/0011-deepseek-model-usage.md)。复核命名工具调用时确认需要对 DeepSeek 显式关闭思考模式。实际账单仍由服务商控制台提供。
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `uv sync --locked` | 退出 0，沿用现有依赖锁。 |
+| `uv run --locked --env-file .env python -` | 退出 0，最小 SDK 探针成功调用命名工具，用量回执 281 token。 |
+| `curl` 请求 `/operations/ask` 与 `/operations/status`，再用 Chrome DevTools 验证工作台 | 退出 0。真实键盘问答返回 482 件，工作台显示 `deepseek-flash` 与 387 token（输入 362、输出 25）。390 px 视口无水平溢出。 |
+| `uv run --locked pytest -q --tb=short`（设置隔离 PostgreSQL 的两项测试 DSN） | 最终退出 0，51 项通过。一次复验误用系统 PATH 中缺少 pgvector 的 PostgreSQL 14，退出 1。显式选择原生 PostgreSQL 18 后通过。 |
+| `uv run --locked ruff check src tests`、`node --check src/commercepilot/retail/web/operations.js`、`git diff --check` | 均退出 0。 |
+
 ## 维护 · 逐文件导览与源码注释 · 2026-12-09
 
 - [仓库逐文件导览](REPOSITORY_GUIDE.md)覆盖 111 个 Git 跟踪文件，链接到实际路径，并提供大促试算、Agent 取证、动态修订和评测四条阅读路线。

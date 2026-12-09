@@ -41,6 +41,34 @@ uv run --locked uvicorn commercepilot.retail.api:create_app --factory --host 127
 
 数据库 `commercepilot_retail` 通过私有 Unix socket 访问，数据目录在 `.commercepilot/retail/pgdata`。应用身份可读业务表，运行轨迹单独写入 `observability`。连接已有 PostgreSQL 可设置 `COMMERCEPILOT_RETAIL_ADMIN_DSN` 和 `COMMERCEPILOT_RETAIL_DSN`。
 
+## 接入自己的模型和 API Key
+
+默认工作台可以离线运行。使用 DeepSeek 时，先在 [DeepSeek 控制台](https://platform.deepseek.com/api_keys)创建 API Key，并按上文启动数据库。在仓库根目录创建本机配置文件。
+
+```bash
+cp -n .env.example .env
+chmod 600 .env
+```
+
+编辑 `.env` 中的三项，把最后一项替换成你自己的 API Key。
+
+```dotenv
+COMMERCEPILOT_MODEL=deepseek-flash
+COMMERCEPILOT_MODEL_BASE_URL=https://api.deepseek.com
+COMMERCEPILOT_MODEL_API_KEY=replace_with_your_own_key
+```
+
+在终端设置数据库 socket，再用 `--env-file` 显式加载 `.env` 启动 API。
+
+```bash
+export PGHOST="/tmp/commercepilot-retail-$(id -u)" PGPORT=55433
+uv run --locked --env-file .env uvicorn commercepilot.retail.api:create_app --factory --host 127.0.0.1 --port 8766
+```
+
+打开工作台的 **运营问答**，可查看当前模型和服务进程启动以来累计的输入、输出与总 token。主 Agent、专业研究和对话摘要的云模型调用都计入累计。没有用量回执的调用单独显示，重启服务后重新累计。CLI 和 Embedding 的用量各自统计，实际账单以服务商控制台为准。
+
+`.env` 已被 Git 忽略。仓库只提交空白模板，密钥保存在本机服务端。如果密钥已公开，去服务商控制台撤销并换新。
+
 ## CLI 示例
 
 ```bash

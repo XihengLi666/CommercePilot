@@ -72,7 +72,15 @@
     <section id="page-assistant" class="page" hidden aria-labelledby="page-title">
       <div class="split">
         <section class="panel conversation">
-          <header class="panel-header"><div><h2>运营 Agent</h2><p id="agent-mode">正在读取模型模式</p></div></header>
+          <header class="panel-header">
+            <div>
+              <h2>运营 Agent</h2>
+              <div class="model-status" aria-live="polite">
+                <p id="agent-mode">正在读取模型</p>
+                <p id="model-usage"></p>
+              </div>
+            </div>
+          </header>
           <div class="messages" id="messages" role="log" aria-live="polite">
             <p class="message assistant">可以查询经营数据、试算单品直降、规划大促或复盘模拟活动。</p>
           </div>

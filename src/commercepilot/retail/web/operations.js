@@ -42,6 +42,7 @@ function show(view) {
     $("[data-view=" + key + "]").setAttribute("aria-pressed", String(key === view));
   }
   $("#page-title").textContent = titles[view];
+  if (view === "assistant") refreshModelStatus();
 }
 
 for (const button of document.querySelectorAll("[data-view]")) {
@@ -262,7 +263,6 @@ async function ask(question) {
   messages.scrollTop = messages.scrollHeight;
   try {
     const reply = await request("/operations/ask", { message: question });
-    if (reply.mode) $("#agent-mode").textContent = reply.mode === "model" ? "云端模型" : "本地演示模型";
     let answer = reply.message;
     if (reply.tool === "get_operating_metrics") answer = summarizeMetrics(reply.data);
     if (reply.tool === "plan_campaign") answer = campaignMessage(reply);
@@ -285,6 +285,7 @@ async function ask(question) {
     pending.remove();
     for (const button of buttons) button.disabled = false;
     messages.scrollTop = messages.scrollHeight;
+    refreshModelStatus();
   }
 }
 askForm.addEventListener("submit", event => {
@@ -293,7 +294,20 @@ askForm.addEventListener("submit", event => {
 });
 for (const example of examples) example.addEventListener("click", () => ask(example.textContent));
 
+async function refreshModelStatus() {
+  try {
+    const { mode, model, usage } = await request("/operations/status");
+    $("#agent-mode").textContent = mode === "model" ? "当前模型 " + model : "当前模型 本地演示";
+    const breakdown = "（输入 " + num(usage.input_tokens) + "，输出 " + num(usage.output_tokens) + "）";
+    const missing = usage.unreported_calls
+      ? "，" + num(usage.unreported_calls) + " 次调用缺少用量回执"
+      : "";
+    $("#model-usage").textContent = "服务启动后累计 " + num(usage.total_tokens) + " tokens"
+      + breakdown + missing;
+  } catch {
+    $("#agent-mode").textContent = "暂时无法获取模型状态";
+    $("#model-usage").textContent = "";
+  }
+}
+
 loadOverview();
-request("/operations/status").then(result => {
-  $("#agent-mode").textContent = result.mode === "model" ? "云端模型" : "本地演示模型";
-}).catch(() => { $("#agent-mode").textContent = "暂时无法获取模型状态"; });

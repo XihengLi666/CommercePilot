@@ -5,7 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
@@ -105,8 +105,14 @@ def create_app(dsn: str | None = None) -> FastAPI:
         return _reply(lambda: operations.promotion(dsn, request))
 
     @app.get("/operations/status")
-    def status():
-        return {"mode": agent.mode, "agent_variant": agent.variant}
+    def status(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "mode": agent.mode,
+            "agent_variant": agent.variant,
+            "model": agent.model,
+            "usage": agent.usage.snapshot(),
+        }
 
     @app.post("/operations/ask")
     async def ask(question: Question):

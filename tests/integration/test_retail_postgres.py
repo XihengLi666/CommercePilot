@@ -5,13 +5,16 @@ from datetime import date
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from langchain_openai import ChatOpenAI
 from mcp import StdioServerParameters
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from commercepilot.retail import agent as retail_agent
 from commercepilot.retail import database
 from commercepilot.retail.agent import OperationsAgent, check_question
 from commercepilot.retail.api import create_app
@@ -1139,3 +1142,80 @@ def test_m7_frozen_dataset_runner_budget_timeout_and_regression_review(native_da
             assert row["status"] == "regression_added"
         finally:
             conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
+
+
+def test_model_status_counts_usage_from_ask_and_persistent_thread(native_database, monkeypatch):
+    admin, app = native_database
+    database.seed(admin)
+    monkeypatch.setenv("COMMERCEPILOT_MODEL", "deepseek-flash")
+    monkeypatch.setenv("COMMERCEPILOT_MODEL_BASE_URL", "https://api.deepseek.com")
+    monkeypatch.setenv("COMMERCEPILOT_MODEL_API_KEY", "integration-mock-key")
+
+    def complete(request: httpx.Request) -> httpx.Response:
+        import json
+
+        body = json.loads(request.content)
+        assert body["thinking"] == {"type": "disabled"}
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-mock",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "deepseek-flash",
+                "usage": {"prompt_tokens": 140, "completion_tokens": 12, "total_tokens": 152},
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_metrics",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "get_operating_metrics",
+                                        "arguments": "{}",
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+            },
+        )
+
+    class MockChatOpenAI(ChatOpenAI):
+        def __init__(self, **kwargs):
+            client = httpx.AsyncClient(transport=httpx.MockTransport(complete))
+            super().__init__(http_async_client=client, **kwargs)
+
+    monkeypatch.setattr(retail_agent, "ChatOpenAI", MockChatOpenAI)
+    question = {"message": "最近30天键盘销量"}
+    with TestClient(create_app(app)) as client:
+        status = client.get("/operations/status")
+        assert status.headers["Cache-Control"] == "no-store"
+        assert "integration-mock-key" not in status.text
+        assert status.json()["model"] == "deepseek-flash"
+        assert status.json()["usage"]["total_tokens"] == 0
+
+        reply = client.post("/operations/ask", json=question).json()
+        assert reply["data"]["totals"]["units"] == 482
+        assert client.get("/operations/status").json()["usage"]["total_tokens"] == 152
+
+        owner = _owner_headers(client)
+        thread = _thread(client, owner)
+        message_id = str(uuid4())
+        url = f"/threads/{thread}/messages"
+        request = {**question, "message_id": message_id}
+        assert client.post(url, headers=owner, json=request).json()["facts"]["units"] == 482
+        assert client.post(url, headers=owner, json=request).status_code == 200
+        assert client.get("/operations/status").json()["usage"] == {
+            "input_tokens": 280,
+            "output_tokens": 24,
+            "total_tokens": 304,
+            "reported_calls": 2,
+            "unreported_calls": 0,
+        }

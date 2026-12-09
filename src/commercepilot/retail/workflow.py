@@ -529,6 +529,7 @@ class RetailWorkflow:
                     self.dsn,
                     variant=self.agent.variant,
                     limits=self.agent.limits,
+                    usage=self.agent.usage,
                 )
                 if self.agent.mode == "model"
                 else self.agent

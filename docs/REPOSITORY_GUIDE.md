@@ -60,6 +60,7 @@
 | [`mcp_client.py`](../src/commercepilot/retail/mcp_client.py) | 通过 stdio 启动 MCP 子进程、发现和调用工具、记录调用结果与错误。 |
 | [`mcp_server.py`](../src/commercepilot/retail/mcp_server.py) | 按角色暴露受限的经营查询、检索、优化和复盘工具，以及资源和提示模板。 |
 | [`metrics.py`](../src/commercepilot/retail/metrics.py) | 按上海业务日历查询成交、库存、流量与竞品，计算销量趋势、毛利和积压标记。 |
+| [`model_usage.py`](../src/commercepilot/retail/model_usage.py) | 通过模型回调汇总当前进程收到的 token 回执，单独记录缺少用量的调用。 |
 | [`operations.py`](../src/commercepilot/retail/operations.py) | 将经营指标与常规直降封装为 CLI/API 可调用的操作，并附运行轨迹。 |
 | [`pricing.py`](../src/commercepilot/retail/pricing.py) | 用整数分和基点计算折后价、单件补贴以及统一的取整结果。 |
 | [`promotions.py`](../src/commercepilot/retail/promotions.py) | 按活动期限、政策、毛利、安全库存和补贴限制为积压 SKU 分配直降额度。 |
@@ -210,6 +211,7 @@
 | [`0008-deep-single-harness.md`](../docs/adr/0008-deep-single-harness.md) | 记录 Deep Agents 单 Agent 的运行与限制设计。 |
 | [`0009-native-specialist-delegation.md`](../docs/adr/0009-native-specialist-delegation.md) | 记录原生多 Agent 委托、角色权限和研究取舍。 |
 | [`0010-isolated-data-eval-hub.md`](../docs/adr/0010-isolated-data-eval-hub.md) | 记录评测隔离、规则复核与失败回归的设计。 |
+| [`0011-deepseek-model-usage.md`](../docs/adr/0011-deepseek-model-usage.md) | 说明 DeepSeek 工具调用兼容方式和工作台模型用量的采集范围。 |
 
 ### 学习与验收笔记
 

@@ -39,6 +39,34 @@ uv run --locked uvicorn commercepilot.retail.api:create_app --factory --host 127
 
 Open the [operations workbench](http://127.0.0.1:8766/) or [OpenAPI UI](http://127.0.0.1:8766/docs). The workbench and sample questions use Chinese. Stop the API with Ctrl+C, then run `sh scripts/retail-db.sh stop`.
 
+## Configure your own model key
+
+The default workbench runs offline. To use DeepSeek, create an [API key](https://platform.deepseek.com/api_keys) and start the database as described above. From the repository root, create your local configuration file.
+
+```bash
+cp -n .env.example .env
+chmod 600 .env
+```
+
+Edit these entries in `.env` and replace the placeholder with your own key.
+
+```dotenv
+COMMERCEPILOT_MODEL=deepseek-flash
+COMMERCEPILOT_MODEL_BASE_URL=https://api.deepseek.com
+COMMERCEPILOT_MODEL_API_KEY=replace_with_your_own_key
+```
+
+Start the API in a terminal with the database socket exported. Use an explicit `--env-file` option to load .env.
+
+```bash
+export PGHOST="/tmp/commercepilot-retail-$(id -u)" PGPORT=55433
+uv run --locked --env-file .env uvicorn commercepilot.retail.api:create_app --factory --host 127.0.0.1 --port 8766
+```
+
+Open **Operations chat** (运营问答) to see the configured model and its reported input, output, and total tokens since this server process started. Main-agent, research, and conversation-summary calls from the server all contribute. Calls without reported usage are shown separately. Restarting the server resets these counters. CLI processes and embedding requests have separate usage. Check the provider dashboard for billing.
+
+Git ignores `.env`. Keep the key on the server and commit only the empty template. Rotate a key in the provider console if it has been disclosed.
+
 ## Golden Demo
 
 The default sample asks for a seven-day cross-category campaign with a CNY 500,000 subsidy ceiling and a 15% minimum portfolio margin. The JSON includes a no-promotion baseline, growth/balanced/profit strategies, and low/base/high demand scenarios. Review daily quantities, budget headroom, and the maximum key-SKU shortage risk in that output.

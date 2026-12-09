@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from unicodedata import normalize
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from deepagents.backends.utils import create_file_data
@@ -44,6 +45,7 @@ from commercepilot.retail.harness import (
 )
 from commercepilot.retail.mcp_client import RetailMcp, ToolFailure, open_mcp
 from commercepilot.retail.metrics import AnalysisScope
+from commercepilot.retail.model_usage import ModelUsage
 from commercepilot.retail.promotions import PromotionRequest
 from commercepilot.retail.reconciliation import reconcile_research
 from commercepilot.retail.research_contracts import eligible_roles
@@ -465,6 +467,7 @@ class OperationsAgent:
         *,
         variant: AgentVariant | None = None,
         limits: HarnessLimits | None = None,
+        usage: ModelUsage | None = None,
     ):
         self.dsn = dsn
         self.variant = variant or os.getenv("COMMERCEPILOT_AGENT_VARIANT") or "baseline"
@@ -472,18 +475,29 @@ class OperationsAgent:
             raise ValueError(f"Agent 模式应为 {', '.join(AGENT_VARIANTS)}。")
         self.limits = limits or HarnessLimits.from_env(multi=self.variant == "multi")
         model = os.getenv("COMMERCEPILOT_MODEL")
+        self.model = model or "local-demo"
+        self.usage = usage if usage is not None else ModelUsage()
         self.mode: Literal["demo", "model"] = "model" if model else "demo"
         if model:
             key = os.getenv("COMMERCEPILOT_MODEL_API_KEY")
             if not key:
                 raise ValueError("请配置 COMMERCEPILOT_MODEL_API_KEY。")
+            base_url = os.getenv("COMMERCEPILOT_MODEL_BASE_URL")
+            # DeepSeek's thinking mode rejects the named tool choices used by the harness.
+            deepseek_options = (
+                {"extra_body": {"thinking": {"type": "disabled"}}}
+                if urlsplit(base_url or "").hostname == "api.deepseek.com"
+                else {}
+            )
             chat = ChatOpenAI(
                 model=model,
                 api_key=key,
-                base_url=os.getenv("COMMERCEPILOT_MODEL_BASE_URL"),
+                base_url=base_url,
                 max_retries=0,
                 timeout=12,
                 use_responses_api=False,
+                callbacks=[self.usage],
+                **deepseek_options,
             )
         else:
             chat = HarnessDemoModel() if self.variant != "baseline" else DemoModel()

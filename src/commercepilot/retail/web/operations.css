@@ -77,6 +77,8 @@ td small { display: block; color: var(--muted); margin-top: 2px; }
 .down { color: #9e4231 !important; }
 .up { color: #246146 !important; }
 .conversation { display: flex; flex-direction: column; min-height: 390px; }
+.model-status { display: grid; gap: 4px; overflow-wrap: anywhere; }
+#model-usage { font-variant-numeric: tabular-nums; line-height: 1.5; }
 .messages { min-height: 155px; max-height: 55vh; overflow-y: auto; display: grid; align-content: start; gap: 10px; flex: 1; margin-bottom: 14px; }
 .message { padding: 11px 12px; border-radius: 9px; white-space: pre-wrap; max-width: 95%; line-height: 1.65; width: fit-content; overflow-wrap: anywhere; font-size: 14px; }
 .message.assistant { background: #edf4eb; }
