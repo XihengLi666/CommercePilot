@@ -65,7 +65,7 @@ def main() -> int:
     ask = commands.add_parser("ask", help="向单运营 Agent 提问")
     ask.add_argument("message")
     ask.add_argument("--agent", choices=AGENT_VARIANTS)
-    comparison = commands.add_parser("harness-compare", help="对照 M4 单 Agent 与 M5 Harness")
+    comparison = commands.add_parser("harness-compare", help="对照 baseline、deep_single 与 multi")
     comparison.add_argument("--trials", type=int, default=3, choices=range(1, 4))
     commands.add_parser("knowledge-ingest", help="分块并索引冻结经营知识")
     commands.add_parser("mcp-smoke", help="验证 stdio 工具、资源与 Prompt")

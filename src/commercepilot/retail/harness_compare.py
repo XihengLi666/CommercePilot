@@ -69,7 +69,7 @@ def _score(case: str, result: dict, artifact: dict) -> tuple[bool, str | None]:
 def compare_harness(dsn: str, trials: int) -> dict:
     if not 1 <= trials <= 3:
         raise ValueError("对照实验的每个案例最多运行 3 次。")
-    limits = HarnessLimits.from_env()
+    limits = HarnessLimits.from_env(multi=True)
     owner = create_session(dsn)["owner_id"]
     comparisons = []
     for variant in AGENT_VARIANTS:
@@ -85,6 +85,17 @@ def compare_harness(dsn: str, trials: int) -> dict:
                     artifact = get_artifact(conn, owner, message.message_id) or {}
                 passed, numerical_hash = _score(case, result, artifact)
                 harness = result.get("harness") or {}
+                reports = artifact.get("specialist_reports", {})
+                expected_calls = 3 if variant == "multi" and case == "s3_s4" else 0
+                delegation_passed = (
+                    harness.get("subagent_calls") == expected_calls
+                    and harness.get("peak_research_parallelism", 0) <= 2
+                    and all(
+                        report["snapshot_id"] == result["snapshot_id"]
+                        for report in reports.values()
+                    )
+                    and len(reports) == expected_calls
+                )
                 comparisons.append(
                     {
                         "variant": variant,
@@ -96,6 +107,14 @@ def compare_harness(dsn: str, trials: int) -> dict:
                         "snapshot_id": result["snapshot_id"],
                         "duration_ms": round(elapsed, 3),
                         "model_usage": result.get("model_usage"),
+                        "shared_tokens": harness.get("tokens"),
+                        "usage_by_actor": harness.get("usage_by_actor"),
+                        "estimated_cost": harness.get("cost"),
+                        "peak_research_parallelism": harness.get("peak_research_parallelism"),
+                        "delegation_passed": delegation_passed,
+                        "specialist_statuses": {
+                            domain: report["status"] for domain, report in reports.items()
+                        },
                         "model_calls": harness.get("model_calls"),
                         "mcp_calls": harness.get("mcp_calls"),
                         "tool_calls": harness.get("tool_calls"),
@@ -108,6 +127,7 @@ def compare_harness(dsn: str, trials: int) -> dict:
         "trials_per_case": trials,
         "case_count": len(SCENARIOS),
         "runs": comparisons,
+        "expected_delegation": all(run["delegation_passed"] for run in comparisons),
         "same_frozen_snapshot": len({run["snapshot_id"] for run in comparisons}) == 1,
         "same_feasible_decision": len(
             {run["numerical_hash"] for run in comparisons if run["case"] == "s3_s4"}
