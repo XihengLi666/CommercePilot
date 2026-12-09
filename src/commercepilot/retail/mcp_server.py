@@ -24,6 +24,7 @@ from commercepilot.retail.metrics import (
     operating_metrics,
 )
 from commercepilot.retail.promotions import PromotionRequest, preview_promotion
+from commercepilot.retail.research_contracts import BY_DOMAIN
 from commercepilot.retail.review import review_campaign
 from commercepilot.retail.validation import validate_proposal
 
@@ -69,7 +70,10 @@ def create_server(
 ) -> FastMCP:
     server = FastMCP("CommercePilot", log_level="WARNING")
     operations = role == "operations"
-    domains = knowledge.DOMAINS if operations else ("business",)
+    role_spec = BY_DOMAIN.get("business" if role == "analyst" else role)
+    if not operations and role_spec is None:
+        raise ValueError("Unknown MCP research role.")
+    domains = knowledge.DOMAINS if operations else (role_spec.domain,)
 
     def metrics(scope: AnalysisScope) -> dict:
         return operating_metrics(dsn, scope, snapshot_id)
@@ -123,11 +127,6 @@ def create_server(
 
         return _checked(read)
 
-    if not operations:
-        return server
-
-    server.add_tool(get_operating_metrics)
-
     @server.tool()
     def get_inventory_metrics(scope: AnalysisScope) -> Result:
         """Read as-of inventory and inventory coverage."""
@@ -178,7 +177,8 @@ def create_server(
         """Read inventory coverage and observed inbound orders. Inbound is not allocated."""
 
         def read():
-            rows = metric_rows(scope, ("available_qty", "safety_qty", "candidate"))
+            fields = ("available_qty", "safety_qty", "candidate", "inventory_days_tenths")
+            rows = metric_rows(scope, fields)
             with connect(dsn) as conn:
                 rows["inbound"] = conn.execute(
                     """
@@ -192,6 +192,14 @@ def create_server(
             return rows
 
         return _checked(read)
+
+    if not operations:
+        specialist_tools = {operator for item in BY_DOMAIN.values() for operator in item.operators}
+        for operator in specialist_tools - set(role_spec.operators):
+            server.remove_tool(operator)
+        return server
+
+    server.add_tool(get_operating_metrics)
 
     @server.tool()
     def get_promotion_history(
