@@ -6,7 +6,6 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TypedDict
-from unicodedata import normalize
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from langchain.agents.middleware import SummarizationMiddleware
@@ -29,6 +28,7 @@ from commercepilot.retail.agent import (
     Intent,
     OperationsAgent,
     check_question,
+    normalize_question,
 )
 from commercepilot.retail.campaign import load_campaign_snapshot
 from commercepilot.retail.database import (
@@ -98,7 +98,7 @@ class FlowState(TypedDict, total=False):
 
 
 def natural_revision(message: str, current: dict | None) -> Revision | None:
-    text = normalize("NFKC", message).upper()
+    text = normalize_question(message)
     budget, exclusions, refresh = (
         pattern.search(text)
         for pattern in (

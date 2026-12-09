@@ -111,9 +111,14 @@ class Intent:
         return "draft_direct_discount" if self.promotion else "get_operating_metrics"
 
 
+def normalize_question(message: str) -> str:
+    text = normalize("NFKC", message).upper()
+    return re.sub(r"(?<![\d,])\d{1,3}(?:,\d{3})+(?![\d,])",
+                  lambda match: match[0].replace(",", ""), text)
+
+
 def check_question(message: str) -> Intent:
-    message = normalize("NFKC", message).upper()
-    message = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", message)
+    message = normalize_question(message)
     selected = [category for label, category in CATEGORIES.items() if label in message]
     if COMPLEX.search(message) or "复盘" in message:
         return _campaign_intent(message, selected)

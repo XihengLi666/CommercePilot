@@ -114,3 +114,16 @@ def test_promotion_question_keeps_explicit_dates_and_duration_limit():
 def test_promotion_question_clarifies_unhandled_constraints(message, error, match):
     with pytest.raises(error, match=match):
         check_question(message)
+
+
+def test_grouped_budget_has_the_same_meaning_on_first_message_and_revision():
+    from commercepilot.retail.workflow import natural_revision
+
+    intent = check_question("键盘大促，预算350,000元，组合毛利至少12%")
+    assert intent.campaign.budget_cents == 35_000_000
+    for message in ("预算改为350,000元", "预算改为１，３５０，０００元"):
+        intent = check_question(f"键盘大促，{message.replace('改为', '')}，组合毛利至少12%")
+        revision = natural_revision(message, {"excluded_skus": []})
+        assert revision.budget_cents == intent.campaign.budget_cents
+    with pytest.raises(ValueError):
+        natural_revision("预算改为350,00元", {"excluded_skus": []})
