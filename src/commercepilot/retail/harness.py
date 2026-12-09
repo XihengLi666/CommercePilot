@@ -236,6 +236,8 @@ def _campaign_tools(run: HarnessRun, delegation) -> set[str]:
         if domain not in run.research
     }
     if uncollected:
+        if run.variant == "multi":
+            return {HISTORY_TOOL if HISTORY_TOOL in uncollected else POLICY_TOOL}
         return uncollected
     if not ({HISTORY_REPORT, POLICY_REPORT} & run.loaded_files):
         return {"read_file"}
@@ -331,16 +333,23 @@ class HarnessGuard(AgentMiddleware):
         permitted = {context.intent.tool_name}
         if run.variant != "baseline" and context.intent.tool_name == "plan_campaign":
             permitted = _campaign_tools(run, context.delegation if run.variant == "multi" else None)
-        if "task" in permitted:
-            extra = PENDING_ROLES + ", ".join(context.delegation.pending)
-            prompt = request.system_message
-            blocks = [*prompt.content_blocks] if prompt else []
-            request = request.override(
-                system_message=SystemMessage(
-                    content_blocks=[*blocks, {"type": "text", "text": extra}]
-                ),
-                tool_choice="task",
-            )
+        if run.variant == "multi" and context.intent.tool_name == "plan_campaign" and permitted:
+            (tool_name,) = permitted
+            extra = None
+            if tool_name == "task":
+                extra = PENDING_ROLES + ", ".join(context.delegation.pending)
+            elif tool_name == "read_file":
+                path = POLICY_REPORT if SKILL_PATH in run.loaded_files else SKILL_PATH
+                extra = f'Use read_file with file_path="{path}".'
+            if extra:
+                prompt = request.system_message
+                blocks = [*prompt.content_blocks] if prompt else []
+                request = request.override(
+                    system_message=SystemMessage(
+                        content_blocks=[*blocks, {"type": "text", "text": extra}]
+                    )
+                )
+            request = request.override(tool_choice=tool_name)
         return await guarded_model_call(run, request, handler, permitted)
 
     async def awrap_tool_call(self, request, handler):
