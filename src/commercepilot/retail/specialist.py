@@ -2,7 +2,7 @@ import asyncio
 import json
 from dataclasses import dataclass, field
 from importlib.resources import files
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from langchain.agents import create_agent
@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 from openai import APIError
+from pydantic import Field
 
 from commercepilot.retail.campaign import KEY_SKUS
 from commercepilot.retail.delegation import ACTIVE_TASK, ResearchTask
@@ -21,7 +22,7 @@ from commercepilot.retail.mcp_client import RetailMcp, ToolFailure, open_mcp
 from commercepilot.retail.metrics import AnalysisScope, Category, Sku
 from commercepilot.retail.research_contracts import ROLES, ReportEnvelope, ResearchRole
 
-SPECIALIST_VERSION = "retail-specialist-v1"
+SPECIALIST_VERSION = "retail-specialist-v2"
 PREFIX_CATEGORY = {"LAP": "laptop", "MON": "monitor", "PHO": "phone", "KEY": "keyboard"}
 GUIDANCE = {
     "business": "成交 销量 比较窗口 渠道归因",
@@ -134,15 +135,16 @@ def _tools(role: ResearchRole):
 
     @tool("submit_findings", return_direct=True)
     async def submit(
-        runtime: ToolRuntime[ResearchContext], focus_skus: list[Sku] | None = None
+        runtime: ToolRuntime[ResearchContext],
+        focus_skus: Annotated[list[Sku], Field(max_length=3)] | None = None,
     ) -> str:
         """从已返回的事实中选出重点 SKU，提交结构化研究。"""
         context = runtime.context
         observed = {row["sku"] for probe in context.probes for row in probe["items"]}
-        focus = tuple(dict.fromkeys(focus_skus or sorted(observed)[:2]))
-        if not context.probes or len(focus) > 3 or not set(focus) <= observed:
-            return "研究缺少可核查事实。"
-        context.focus = focus
+        focus = tuple(dict.fromkeys(sku for sku in (focus_skus or []) if sku in observed))
+        context.focus = focus or tuple(
+            sorted(observed, key=lambda sku: (sku not in KEY_SKUS, sku))[:2]
+        )
         context.submitted = True
         return "已保存研究发现。"
 
@@ -160,6 +162,8 @@ class ResearchGuard(AgentMiddleware):
         if len(context.probes) >= PROBE_LIMIT:
             permitted.discard("probe_research")
         context.model_calls += 1
+        if len(permitted) == 1:
+            request = request.override(tool_choice=next(iter(permitted)))
         return await guarded_model_call(
             context.task.coordinator.harness,
             request,
@@ -175,7 +179,13 @@ class ResearchGuard(AgentMiddleware):
             raise ToolFailure("FORBIDDEN", "角色没有调用此工具的权限。")
         async with context.tool_lock:
             if context.submitted:
-                raise ToolFailure("RESEARCH_CLOSED", "角色已提交报告。")
+                call = request.tool_call
+                return ToolMessage(
+                    content="角色已提交报告。",
+                    name=call["name"],
+                    tool_call_id=call["id"],
+                    status="error",
+                )
             return await handler(request)
 
 
@@ -203,6 +213,32 @@ def role_skill(role: ResearchRole) -> str:
         .joinpath(f"skills/{role.skill_slug}/SKILL.md")
         .read_text(encoding="utf-8")
     )
+
+
+def report_findings(
+    domain: str, probes: tuple[dict, ...], focus: tuple[str, ...]
+) -> tuple[str, ...]:
+    rows = [row for probe in probes for row in probe["items"]]
+    ordered = sorted(rows, key=lambda row: (row["sku"] not in focus, row["sku"] not in KEY_SKUS))
+    findings = []
+    for row in ordered:
+        sku = row["sku"]
+        if domain == "business" and "units" in row:
+            finding = f"{sku} 在查询窗口成交 {row['units']} 件。"
+        elif domain == "business" and "sessions" in row:
+            finding = f"{sku} 在查询窗口共记录 {row['sessions']} 个流量会话。"
+        elif domain == "market" and row.get("quote_source_id"):
+            finding = (
+                f"{sku} 的可比报价为 {row['lowest_price_cents']} 分，"
+                f"来源 {row['quote_source_id']}。"
+            )
+        elif domain == "supply" and row.get("available_qty") is not None:
+            finding = f"{sku} 可用库存 {row['available_qty']} 件，安全库存 {row['safety_qty']} 件。"
+        else:
+            continue
+        if finding not in findings:
+            findings.append(finding)
+    return tuple(findings[:3])
 
 
 def _native_child(role: ResearchRole, model, demo: bool):
@@ -233,6 +269,7 @@ def _native_child(role: ResearchRole, model, demo: bool):
         coordinator = task.coordinator
         ledger = coordinator.harness
         context = None
+        findings = ()
         status, limitation = "partial", "研究未提交可核查的发现。"
         async with coordinator.slots:
             coordinator.active += 1
@@ -258,14 +295,16 @@ def _native_child(role: ResearchRole, model, demo: bool):
                         await agent.ainvoke(
                             {"messages": [query]}, context=context, config={"recursion_limit": 12}
                         )
-                if context.submitted and (
-                    context.focus or any(row["evidence_ids"] for row in context.probes)
-                ):
+                findings = report_findings(role.domain, tuple(context.probes), context.focus)
+                if context.submitted and findings:
                     status, limitation = "ok", ""
+                elif context.submitted:
+                    limitation = "该任务范围缺少本角色的可核查经营事实。"
             except TimeoutError:
                 status, limitation = "timeout", "角色研究超时，交由外层依赖校验。"
             except ToolFailure as exc:
-                status, limitation = "partial", f"角色研究受限（{exc.code}）。"
+                status = "timeout" if exc.code == "TIMEOUT" else "partial"
+                limitation = f"角色研究受限（{exc.code}）。"
             except APIError:
                 status, limitation = "error", "角色模型暂不可用。"
             except HarnessStop:
@@ -273,7 +312,6 @@ def _native_child(role: ResearchRole, model, demo: bool):
             finally:
                 coordinator.active -= 1
         probes = tuple(context.probes) if context else ()
-        focus = context.focus if context else ()
         report = ReportEnvelope(
             task.task_id,
             role.domain,
@@ -286,7 +324,7 @@ def _native_child(role: ResearchRole, model, demo: bool):
                 dict.fromkeys(item for row in probes for item in row["evidence_ids"])
             ),
             assumptions=("仅使用冻结的模拟经营事实。",),
-            findings=tuple(f"核查范围内 SKU {sku}" for sku in focus),
+            findings=findings,
             limitations=(limitation,) if limitation else (),
             recommendations=(role.direction,) if status == "ok" else (),
             confidence_label="grounded" if status == "ok" else "limited",
