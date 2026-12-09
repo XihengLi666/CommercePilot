@@ -8,6 +8,7 @@ from psycopg import sql
 from commercepilot.retail.decision_models import CampaignRequest, Snapshot
 from commercepilot.retail.fixtures import content_hash
 from commercepilot.retail.knowledge import OFFLINE_MODEL
+from commercepilot.retail.metrics import AnalysisScope, sku_metrics_params
 from commercepilot.retail.research_contracts import ROLES
 from commercepilot.retail.specialist import SPECIALIST_VERSION, role_skill
 from commercepilot.retail.workflow_storage import MAX_REPORT_BYTES, bounded_json
@@ -120,16 +121,27 @@ def specialist_fingerprints(conn, snapshot_id: str, request: CampaignRequest, ow
         return conn.execute(query, args).fetchall()
 
     catalog = rows("products")
+    window = sku_metrics_params(
+        AnalysisScope(days=request.lookback_days), snapshot_id, request.as_of
+    )
     sales = conn.execute(
         """
-        SELECT to_jsonb(o) - 'snapshot_id' AS order_fact, to_jsonb(i) - 'snapshot_id' AS item
-        FROM business.order_items i
-        JOIN business.orders o USING (snapshot_id, order_id)
-        JOIN business.products p USING (snapshot_id, sku)
-        WHERE i.snapshot_id = %s AND p.active AND p.category = ANY(%s)
-        ORDER BY order_fact, item
+        SELECT i.sku, (o.completed_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
+               sum(i.quantity) AS units,
+               sum(i.quantity::bigint * i.paid_unit_cents) AS revenue,
+               sum(i.quantity::bigint * i.cost_unit_cents) AS cost
+        FROM business.orders o
+        JOIN business.order_items i USING (snapshot_id, order_id)
+        WHERE o.snapshot_id = %s AND o.status = 'completed' AND i.sku = ANY(%s)
+          AND o.completed_at >= %s AND o.completed_at < %s
+        GROUP BY i.sku, day ORDER BY i.sku, day
         """,
-        args,
+        (
+            snapshot_id,
+            [row["fact"]["sku"] for row in catalog],
+            window["previous_start_at"],
+            window["end_at"],
+        ),
     ).fetchall()
     inputs = {
         "business": (sales, rows("traffic_daily")),

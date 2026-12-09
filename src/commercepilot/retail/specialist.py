@@ -22,7 +22,7 @@ from commercepilot.retail.mcp_client import RetailMcp, ToolFailure, open_mcp
 from commercepilot.retail.metrics import AnalysisScope, Category, Sku
 from commercepilot.retail.research_contracts import ROLES, ReportEnvelope, ResearchRole
 
-SPECIALIST_VERSION = "retail-specialist-v2"
+SPECIALIST_VERSION = "retail-specialist-v3"
 PREFIX_CATEGORY = {"LAP": "laptop", "MON": "monitor", "PHO": "phone", "KEY": "keyboard"}
 GUIDANCE = {
     "business": "成交 销量 比较窗口 渠道归因",
@@ -86,6 +86,11 @@ def _tools(role: ResearchRole):
                 raise ValueError("核对型号需要提供活动范围内的 SKU。")
         except ValueError:
             return "查询条件超出任务范围或缺少所需字段。"
+        if any(
+            row["operator"] == operation and row["scope"] == scope.model_dump()
+            for row in context.probes
+        ):
+            return "相同范围已有查询结果。"
         if operation == "retrieve_knowledge":
             args = {"query": GUIDANCE[role.domain], "doc_type": role.domain, "top_k": 2}
         elif operation == "get_product":
@@ -159,11 +164,10 @@ class ResearchGuard(AgentMiddleware):
         permitted = (
             {"probe_research"} if not context.probes else {"probe_research", "submit_findings"}
         )
-        if len(context.probes) >= PROBE_LIMIT:
-            permitted.discard("probe_research")
+        if context.probes and (len(context.probes) >= PROBE_LIMIT or context.model_calls == 2):
+            permitted = {"submit_findings"}
+            request = request.override(tool_choice="submit_findings")
         context.model_calls += 1
-        if len(permitted) == 1:
-            request = request.override(tool_choice=next(iter(permitted)))
         return await guarded_model_call(
             context.task.coordinator.harness,
             request,
