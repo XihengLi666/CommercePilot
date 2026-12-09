@@ -45,6 +45,7 @@ from commercepilot.retail.harness import (
 from commercepilot.retail.mcp_client import RetailMcp, ToolFailure, open_mcp
 from commercepilot.retail.metrics import AnalysisScope
 from commercepilot.retail.promotions import PromotionRequest
+from commercepilot.retail.reconciliation import reconcile_research
 from commercepilot.retail.research_contracts import eligible_roles
 from commercepilot.retail.specialist import specialists
 
@@ -351,6 +352,15 @@ async def _campaign(
     result["research"] = research
     if context.delegation:
         result["specialist_reports"] = context.delegation.reports
+        reconcile_research(result, context.delegation.reports)
+        context.harness.note(
+            "research.reconciled",
+            conflicts=len(result.get("conflicts", [])),
+            reports={
+                domain: {"report_id": report["report_id"], "status": report["status"]}
+                for domain, report in context.delegation.reports.items()
+            },
+        )
     result["candidate_directions"] = list(
         dict.fromkeys(directions or ["hold_regular_price", "limited_clearance"])
     )
@@ -358,6 +368,12 @@ async def _campaign(
         *[item["campaign_id"] for item in research["historical_promotions"]["items"]],
         *[entry["id"] for entry in research["policy_evidence"]],
     ]
+    if context.delegation:
+        market = context.delegation.reports.get("market", {})
+        if market.get("status") != "ok" and "market_response" in result["candidate_directions"]:
+            result["candidate_directions"].remove("market_response")
+            if not result["candidate_directions"]:
+                result["candidate_directions"].append("hold_regular_price")
     if "market_response" in result["candidate_directions"]:
         quotes = [
             row["quote"]["source_id"] for row in result.get("evidence", []) if row.get("quote")
