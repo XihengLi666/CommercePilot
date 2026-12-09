@@ -382,6 +382,20 @@ async def _campaign(
             result["planning_evidence_ids"].extend(quotes[:5])
         else:
             result["candidate_directions"].remove("market_response")
+    if context.delegation:
+        result["planning_evidence_ids"] = list(
+            dict.fromkeys(
+                [
+                    *result["planning_evidence_ids"],
+                    *(
+                        evidence
+                        for report in context.delegation.reports.values()
+                        if report["status"] == "ok"
+                        for evidence in report["evidence_ids"]
+                    ),
+                ]
+            )
+        )
     if "run_id" in result:
         result["decision_run_id"] = result["run_id"]
     if not research["policy_evidence"]:

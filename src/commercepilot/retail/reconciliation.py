@@ -24,6 +24,8 @@ def reconcile_research(decision: dict, reports: dict[str, dict]) -> None:
             reason = " ".join(report.get("limitations", ())) or "未收到角色报告。"
             warnings.append(f"{role.name}：{reason} 方案仍须通过冻结快照的硬约束校验。")
     for conflict in decision.get("conflicts", []):
+        if not conflict.get("market_match"):
+            continue
         sku = conflict["sku"]
         conflict["resolution"] = {
             "action": "reject_market_match",

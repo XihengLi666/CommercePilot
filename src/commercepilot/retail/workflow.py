@@ -642,6 +642,12 @@ class RetailWorkflow:
             "warnings": data.get("warnings", []),
             "trace_id": str(trace["run_id"]),
         }
+        if reports := data.get("specialist_reports"):
+            summary_fields = ("report_id", "status", "findings", "limitations", "query_ids")
+            response["specialist_reports"] = {
+                domain: {key: report[key] for key in summary_fields}
+                for domain, report in reports.items()
+            }
         if metrics := data.get("totals"):
             response["facts"] = metrics
         if comparisons := data.get("comparisons"):
