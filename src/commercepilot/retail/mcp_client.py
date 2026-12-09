@@ -39,10 +39,17 @@ class ToolFailure(RuntimeError):
 
 
 class RetailMcp:
-    def __init__(self, session: ClientSession, allowed: frozenset[str], snapshot_id: str):
+    def __init__(
+        self,
+        session: ClientSession,
+        allowed: frozenset[str],
+        snapshot_id: str,
+        owner: str | None = None,
+    ):
         self.session = session
         self.allowed = allowed
         self.snapshot_id = snapshot_id
+        self.owner = owner
         self.lock = asyncio.Lock()
 
     async def call(self, name: str, args: dict, spans: list[dict] | None = None) -> dict:
@@ -135,7 +142,7 @@ async def open_mcp(
                 tools = await session.list_tools()
                 try:
                     yield RetailMcp(
-                        session, frozenset(tool.name for tool in tools.tools), snapshot_id
+                        session, frozenset(tool.name for tool in tools.tools), snapshot_id, owner
                     )
                 except Exception as exc:
                     caller_error = exc

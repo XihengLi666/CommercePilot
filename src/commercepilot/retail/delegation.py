@@ -20,7 +20,6 @@ class Delegation:
     slots: Semaphore = field(default_factory=lambda: Semaphore(2))
     dispatched: set[str] = field(default_factory=set)
     active: int = 0
-    peak: int = 0
 
     @property
     def pending(self) -> dict[str, ResearchRole]:

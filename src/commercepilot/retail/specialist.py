@@ -231,7 +231,9 @@ def _native_child(role: ResearchRole, model, demo: bool):
         status, limitation = "partial", "研究未提交可核查的发现。"
         async with coordinator.slots:
             coordinator.active += 1
-            coordinator.peak = max(coordinator.peak, coordinator.active)
+            ledger.peak_research_parallelism = max(
+                ledger.peak_research_parallelism, coordinator.active
+            )
             ledger.note("research.started", **task.event_fields, active=coordinator.active)
             ledger.note(
                 "research.skill_loaded", **task.event_fields, skill=role.skill_slug, version="1.0.0"

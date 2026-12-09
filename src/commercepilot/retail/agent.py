@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
 from commercepilot.retail.database import record_run
 from commercepilot.retail.decision_models import CampaignRequest
+from commercepilot.retail.delegation import Delegation
 from commercepilot.retail.fixtures import AS_OF, VERSION, content_hash
 from commercepilot.retail.harness import (
     AGENT_VARIANTS,
@@ -44,6 +45,8 @@ from commercepilot.retail.harness import (
 from commercepilot.retail.mcp_client import RetailMcp, ToolFailure, open_mcp
 from commercepilot.retail.metrics import AnalysisScope
 from commercepilot.retail.promotions import PromotionRequest
+from commercepilot.retail.research_contracts import eligible_roles
+from commercepilot.retail.specialist import specialists
 
 PROMPT = (
     "你是模拟自营数码电商的内部运营助手。经营、库存、政策和竞品问题调用 "
@@ -209,6 +212,7 @@ class OperationsContext:
     harness: HarnessRun
     spans: list[dict] = field(default_factory=list)
     cached_research: dict | None = None
+    delegation: Delegation | None = None
 
     async def call(self, name: str, arguments: dict) -> dict:
         self.harness.consume_mcp()
@@ -337,7 +341,7 @@ async def _campaign(
         return "缺少大促规划条件。", None
     research = (
         context.harness.research
-        if context.harness.variant == "deep_single"
+        if context.harness.variant != "baseline"
         else {
             "historical_promotions": await _campaign_history(context),
             "policy_evidence": await _campaign_policy(context),
@@ -345,6 +349,8 @@ async def _campaign(
     )
     result = await context.call("optimize_campaign", {"request": request.model_dump(mode="json")})
     result["research"] = research
+    if context.delegation:
+        result["specialist_reports"] = context.delegation.reports
     result["candidate_directions"] = list(
         dict.fromkeys(directions or ["hold_regular_price", "limited_clearance"])
     )
@@ -427,8 +433,8 @@ class OperationsAgent:
         self.dsn = dsn
         self.variant = variant or os.getenv("COMMERCEPILOT_AGENT_VARIANT") or "baseline"
         if self.variant not in AGENT_VARIANTS:
-            raise ValueError("Agent 模式应为 baseline 或 deep_single。")
-        self.limits = limits or HarnessLimits.from_env()
+            raise ValueError(f"Agent 模式应为 {', '.join(AGENT_VARIANTS)}。")
+        self.limits = limits or HarnessLimits.from_env(multi=self.variant == "multi")
         model = os.getenv("COMMERCEPILOT_MODEL")
         self.mode: Literal["demo", "model"] = "model" if model else "demo"
         if model:
@@ -444,12 +450,15 @@ class OperationsAgent:
                 use_responses_api=False,
             )
         else:
-            chat = HarnessDemoModel() if self.variant == "deep_single" else DemoModel()
+            chat = HarnessDemoModel() if self.variant != "baseline" else DemoModel()
         self.chat = chat
         tools = [_metrics, _promotion, _campaign, _review]
-        if self.variant == "deep_single":
+        if self.variant != "baseline":
             self.runner = deep_runner(
-                chat, [*tools, _research_history, _research_policy], OperationsContext
+                chat,
+                [*tools, _research_history, _research_policy],
+                OperationsContext,
+                specialists(chat, self.mode == "demo") if self.variant == "multi" else (),
             )
         else:
             self.runner = create_agent(
@@ -500,12 +509,30 @@ class OperationsAgent:
         *,
         history: Sequence[BaseMessage] = (),
         cached_research: dict | None = None,
+        cached_specialists: dict | None = None,
     ) -> dict:
         started = datetime.now(UTC)
         run = HarnessRun(self.variant, self.limits)
-        context = OperationsContext(client, intent, run, cached_research=cached_research)
+        spans = []
+        delegation = None
+        if (
+            self.variant == "multi"
+            and intent.tool_name == "plan_campaign"
+            and intent.campaign
+            and eligible_roles(intent.campaign)
+        ):
+            delegation = Delegation(
+                self.dsn,
+                client.snapshot_id,
+                client.owner,
+                intent.campaign,
+                run,
+                spans,
+                dict(cached_specialists or {}),
+            )
+        context = OperationsContext(client, intent, run, spans, cached_research, delegation)
         inputs = {"messages": [*history, HumanMessage(content=message)]}
-        if self.variant == "deep_single" and intent.tool_name == "plan_campaign":
+        if self.variant != "baseline" and intent.tool_name == "plan_campaign":
             inputs["files"] = skill_files()
         try:
             async with asyncio.timeout(self.limits.wall_seconds):

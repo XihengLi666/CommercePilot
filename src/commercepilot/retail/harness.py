@@ -1,5 +1,5 @@
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from importlib.resources import files
 from time import perf_counter
 from typing import Literal
@@ -16,15 +16,16 @@ from deepagents.backends.utils import create_file_data
 from langchain.agents.middleware import TodoListMiddleware, dynamic_prompt
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.types import Command
 
 from commercepilot.retail.fixtures import content_hash
+from commercepilot.retail.research_contracts import BY_NAME
 
-AgentVariant = Literal["baseline", "deep_single"]
-AGENT_VARIANTS = ("baseline", "deep_single")
+AgentVariant = Literal["baseline", "deep_single", "multi"]
+AGENT_VARIANTS = ("baseline", "deep_single", "multi")
 SKILL_PATH = "/skills/promotion-planning/SKILL.md"
 SKILL_VERSION = "1.0.0"
 HISTORY_REPORT = "/reports/promotion_history.json"
@@ -43,6 +44,14 @@ DEEP_PROMPT = (
     "最后调用 plan_campaign，提交由这些证据支持的候选方向。先完成前置步骤再调用后续工具。"
     "只使用返回的证据，不自行生成价格、金额或优惠额度。"
 )
+
+
+MULTI_PROMPT = (
+    "当 task 可见时，必须先调用 task 分派当前列出的研究角色。"
+    "每个角色调用一次，尽量在同一个回复中并行发出所有待处理调用。"
+    "主 Agent 负责促销规划和政策校验。供应风险优先于跟价机会，确定性引擎负责方案数值。"
+)
+PENDING_ROLES = "Pending research roles: "
 
 
 @dataclass(frozen=True)
@@ -79,17 +88,29 @@ class HarnessLimits:
             raise ValueError("token 单价须为非负整数。")
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls, *, multi=False):
         cap = os.getenv("COMMERCEPILOT_MAX_MODEL_COST_CNY_MICROS")
         input_price = os.getenv("COMMERCEPILOT_INPUT_PRICE_CNY_MICROS_PER_MILLION")
         output_price = os.getenv("COMMERCEPILOT_OUTPUT_PRICE_CNY_MICROS_PER_MILLION")
         if (input_price is None) != (output_price is None):
             raise ValueError("请同时配置模型输入和输出单价。")
         prices = (int(input_price), int(output_price)) if input_price is not None else None
-        return cls(
+        limits = cls(
             max_cost_micros=int(cap) if cap is not None else None,
             price_micros_per_million_tokens=prices,
         )
+
+        if multi:
+            return replace(
+                limits,
+                model_calls=24,
+                tool_calls=36,
+                mcp_calls=12,
+                input_tokens=85_000,
+                output_tokens=8_000,
+                wall_seconds=95,
+            )
+        return limits
 
     def estimate_cost(self, input_tokens: int, output_tokens: int) -> int | None:
         if self.price_micros_per_million_tokens is None:
@@ -124,6 +145,7 @@ class HarnessRun:
     output_reserved: int = 0
     usage_by_actor: dict[str, dict] = field(default_factory=dict)
     started: float = field(default_factory=perf_counter)
+    peak_research_parallelism: int = 0
 
     def note(self, event: str, **payload) -> None:
         self.events.append({"event": event, **payload})
@@ -150,6 +172,7 @@ class HarnessRun:
                 event["event"] == "tool.executed" and event.get("tool") in DELEGATION
                 for event in self.events
             ),
+            "peak_research_parallelism": self.peak_research_parallelism,
             "tokens": {
                 "input": self.input_tokens,
                 "output": self.output_tokens,
@@ -199,7 +222,7 @@ def pinned_baseline_prompt(prompt: str):
     return system_prompt
 
 
-def _campaign_tools(run: HarnessRun) -> set[str]:
+def _campaign_tools(run: HarnessRun, delegation) -> set[str]:
     if not run.todos:
         return {"write_todos"}
     if SKILL_PATH not in run.loaded_files:
@@ -216,6 +239,8 @@ def _campaign_tools(run: HarnessRun) -> set[str]:
         return uncollected
     if not ({HISTORY_REPORT, POLICY_REPORT} & run.loaded_files):
         return {"read_file"}
+    if delegation and delegation.pending:
+        return {"task"}
     return {"plan_campaign"}
 
 
@@ -301,8 +326,17 @@ class HarnessGuard(AgentMiddleware):
         context = request.runtime.context
         run = context.harness
         permitted = {context.intent.tool_name}
-        if run.variant == "deep_single" and context.intent.tool_name == "plan_campaign":
-            permitted = _campaign_tools(run)
+        if run.variant != "baseline" and context.intent.tool_name == "plan_campaign":
+            permitted = _campaign_tools(run, context.delegation)
+        if "task" in permitted:
+            extra = PENDING_ROLES + ", ".join(context.delegation.pending)
+            prompt = request.system_message
+            blocks = [*prompt.content_blocks] if prompt else []
+            request = request.override(
+                system_message=SystemMessage(
+                    content_blocks=[*blocks, {"type": "text", "text": extra}]
+                )
+            )
         return await guarded_model_call(run, request, handler, permitted)
 
     async def awrap_tool_call(self, request, handler):
@@ -312,10 +346,17 @@ class HarnessGuard(AgentMiddleware):
         call = request.tool_call
         name, args = call["name"], call["args"]
         allowed = {context.intent.tool_name}
-        if run.variant == "deep_single" and context.intent.tool_name == "plan_campaign":
-            allowed = _campaign_tools(run)
+        if run.variant != "baseline" and context.intent.tool_name == "plan_campaign":
+            allowed = _campaign_tools(run, context.delegation)
         reason = None
-        if name in DELEGATION or name not in allowed:
+        role = None
+        if name == "task" and name in allowed:
+            role_name = args.get("subagent_type")
+            if isinstance(role_name, str):
+                role = context.delegation.pending.get(role_name)
+            if role is None:
+                reason = "只能分派当前范围内尚未完成的研究角色。"
+        elif name not in allowed:
             reason = "当前运行无权使用该工具，或尚未完成必要的前置步骤。"
         elif name == "read_file":
             path = args.get("file_path")
@@ -343,13 +384,30 @@ class HarnessGuard(AgentMiddleware):
             run.note("tool.denied", tool=name, reason=reason)
             return ToolMessage(content=reason, name=name, tool_call_id=call["id"], status="error")
         started = perf_counter()
-        result = await handler(request)
+        details = {}
+        if role:
+            with context.delegation.dispatch(role, call["id"]) as task:
+                details = task.event_fields
+                result = await handler(
+                    request.override(
+                        tool_call={
+                            **call,
+                            "args": {
+                                "description": f"Research the frozen scope as {role.name}.",
+                                "subagent_type": role.name,
+                            },
+                        }
+                    )
+                )
+        else:
+            result = await handler(request)
         succeeded = isinstance(result, Command) or getattr(result, "status", None) == "success"
         run.note(
             "tool.executed",
             tool=name,
             status="ok" if succeeded else "error",
             duration_ms=round((perf_counter() - started) * 1000, 3),
+            **details,
         )
         if succeeded and name == "write_todos":
             run.todos = args["todos"]
@@ -426,6 +484,26 @@ class HarnessDemoModel(BaseChatModel):
             < 2
         ):
             tool_name, args = "read_file", {"file_path": POLICY_REPORT}
+        elif "task" in self.offered:
+            names = [
+                str(block["text"]).removeprefix(PENDING_ROLES).split(", ")
+                for msg in messages
+                if isinstance(msg, SystemMessage)
+                for block in msg.content_blocks
+                if block.get("text", "").startswith(PENDING_ROLES)
+            ]
+            pending = names[-1] if names else BY_NAME
+            calls = [
+                {
+                    "name": "task",
+                    "args": {"description": "核查冻结范围。", "subagent_type": name},
+                    "id": uuid4().hex,
+                }
+                for name in pending
+            ]
+            return ChatResult(
+                generations=[ChatGeneration(message=AIMessage(content="", tool_calls=calls))]
+            )
         else:
             tool_name, args = (
                 "plan_campaign",
@@ -437,7 +515,7 @@ class HarnessDemoModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=choice)])
 
 
-def deep_runner(model, tools, context_schema):
+def deep_runner(model, tools, context_schema, subagents=()):
     key = f"openai:{model.model_name}" if hasattr(model, "model_name") else "harnessdemomodel"
     register_harness_profile(
         key,
@@ -452,9 +530,9 @@ def deep_runner(model, tools, context_schema):
     return create_deep_agent(
         model,
         tools=tools,
-        system_prompt=DEEP_PROMPT,
+        system_prompt=DEEP_PROMPT + ("\n" + MULTI_PROMPT if subagents else ""),
         middleware=[TodoListMiddleware(), HarnessGuard()],
-        subagents=[],
+        subagents=list(subagents),
         skills=["/skills/"],
         backend=StateBackend(),
         context_schema=context_schema,
