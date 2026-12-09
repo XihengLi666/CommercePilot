@@ -186,15 +186,18 @@ def prepare_specialist_report(cached: dict, snapshot_id: str, version: int) -> d
     return payload
 
 
-def find_report(conn, thread_id, snapshot_id: str, domain: str, fingerprint: str):
+def find_report(
+    conn, thread_id, snapshot_id: str, domain: str, fingerprint: str, *, completed: bool = False
+):
     return conn.execute(
         """
         SELECT report_id, snapshot_id, payload FROM app.workflow_reports
         WHERE thread_id = %s AND domain = %s AND dependency_hash = %s
           AND created_at >= now() - INTERVAL '1 day'
+          AND (NOT %s OR payload->>'status' = 'ok')
         ORDER BY (snapshot_id = %s) DESC, created_at DESC LIMIT 1
         """,
-        (thread_id, domain, fingerprint, snapshot_id),
+        (thread_id, domain, fingerprint, completed, snapshot_id),
     ).fetchone()
 
 

@@ -490,8 +490,10 @@ class RetailWorkflow:
                         conn, snapshot_id, campaign, str(owner)
                     )
                     for domain, fingerprint in specialist_deps.items():
-                        cached = find_report(conn, thread_id, snapshot_id, domain, fingerprint)
-                        if cached and cached["payload"].get("status") == "ok":
+                        cached = find_report(
+                            conn, thread_id, snapshot_id, domain, fingerprint, completed=True
+                        )
+                        if cached:
                             specialist_cache[domain] = cached
                             specialist_payloads[domain] = prepare_specialist_report(
                                 cached, snapshot_id, campaign.requirements_version
@@ -559,19 +561,18 @@ class RetailWorkflow:
                     )
                 )
         for domain, payload in output.get("data", {}).get("specialist_reports", {}).items():
-            if payload["status"] == "ok":
-                report_refs.append(
-                    report_ref(
-                        conn,
-                        thread_id,
-                        snapshot_id,
-                        domain,
-                        specialist_deps[domain],
-                        payload,
-                        specialist_cache.get(domain),
-                        specialist=True,
-                    )
+            report_refs.append(
+                report_ref(
+                    conn,
+                    thread_id,
+                    snapshot_id,
+                    domain,
+                    specialist_deps[domain],
+                    payload,
+                    specialist_cache.get(domain),
+                    specialist=True,
                 )
+            )
         return output, report_refs
 
     def _store(self, conn, state, event, output, refs, compression, started):
