@@ -1,5 +1,22 @@
 # CommercePilot 交付进度
 
+## V4.1 M7 · Data Hub、Eval Hub 与失败回归 · 2026-12-09
+
+- 新增运行列表、按 owner 提交反馈、结构化 Trace 查看，以及隔离的版本化数据集、逐次试验、审阅和 Bad Case 生命周期。工作流和检索沿用现有入口，评分使用独立成交 SQL、冻结政策和库存、预算与三情景的整数重算。
+- 冻结 20 条开发、40 条留出及 1 条回归用例。独立评测库离线验收 61/61，另运行 dense 与 hybrid 开发集检索对照。千分位修订失败经审核写入回归，修复后通过且旧建议确认被阻断，Bad Case 状态为 `verified`。
+- 真实 Qwen Plus 对照分简单查询和跨品类大促，各模式各 3 次，共 17/18。multi 大促有 1 次模型服务错误，已保留失败结果。三种模式均返回方案的 2 轮大促数值一致。统计和 Trace 见 [M7 学习笔记](learning/09-data-eval-hub.md)。
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `uv sync --locked`、`runner prepare`、`runner datasets-import`（三个 split） | 均退出 0。原生 PostgreSQL 18.7、pgvector 0.8.7，锁文件无新增依赖。首次指定 case 时漏设应用 DSN，退出 1；补设后开始正式试验。 |
+| `runner run --dataset dev:v1`、`holdout:v1`、`regression:v1`，另以 `--retrieval dense` 重跑开发集 | 修复后均退出 0，默认 hybrid 20/20、40/40、1/1，dense 开发集 20/20。JSON 与 Markdown 均已生成。 |
+| `runner run --dataset regression:v1 --case reg_grouped_revision_amount`、`runner bad-case-create`、`runner bad-case-update`、`runner trace` | 同用例修复前退出 1，修复后退出 0。建案、审核、收录、关联修复、复验和读取 Trace 均退出 0。 |
+| `runner run --live --repeats 3 --case dev_keyboard` 与 `--case dev_golden`，分别使用三种 Agent；随后 `runner compare` | 五组退出 0。multi 大促组退出 1（2/3），两组架构对照命令退出 0，保留逐次结果。 |
+| `uv run --locked pytest -q --tb=short`（隔离 PostgreSQL）、`uv run --locked ruff check src tests`、`git diff --check` | 均退出 0，50 项测试通过。 |
+
+表中 `runner` 指 `uv run --locked python -m commercepilot.eval_hub.runner`。
+M7 交付。下一阶段 M8 负责干净环境复现和开源交付。[M7 ADR](adr/0010-isolated-data-eval-hub.md)
+
 ## V4.1 M6 · 三个按需研究子 Agent · 2026-12-09
 
 - 新增 `multi`。跨两个及以上类目、至少三天的大促，通过 Deep Agents 原生 `task` 委托经营分析、市场研究和供应链。角色使用独立上下文、只读 MCP 工具和版本化 Skill，固定在主 Agent 的同一个冻结快照。营销历史、政策和 Promotion Planning Skill 由主 Agent 处理。
@@ -168,6 +185,4 @@ M1 收尾完成。下一阶段为 M2 的逐日模拟、三策略和三情景、�
 
 | 阶段 | 待验收 |
 | --- | --- |
-| M6 | 经营分析、市场研究和供应链三个按需子 Agent、同快照研究和冲突处理 |
-| M7 | Data Hub、Eval Hub、受控架构比较、Bad Case 回归 |
 | M8 | 干净环境复现、CLI/可选界面、开源交付 |

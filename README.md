@@ -114,6 +114,39 @@ uv run --locked python -m commercepilot harness-compare --trials 3
 
 `harness-compare` 在同一快照上运行 `baseline`、`deep_single` 和 `multi`，报告数值一致性、分角色 token、子任务次数及并行度。实测与限制见 [M6 学习笔记](docs/learning/08-specialist-delegation.md)。
 
+## M7 Data Hub 与评测
+
+业务会话持有人可调用 `GET /runs?limit=20&offset=0` 查询自己的运行，并向
+`POST /runs/{run_id}/feedback` 提交 `{"rating":4,"note":"模拟反馈"}`。使用 M4 的
+Bearer 会话令牌。评测答案、结果和失败审核保存在仅管理身份可读写的 `evaluation` schema。
+
+评测使用原生 PostgreSQL 的独立数据库。沿用快速启动的 `PGHOST` 和 `PGPORT`。
+
+```bash
+"$(brew --prefix postgresql@18)/bin/createdb" commercepilot_eval_local
+export COMMERCEPILOT_EVAL_ADMIN_DSN='dbname=commercepilot_eval_local'
+export COMMERCEPILOT_EVAL_APP_DSN='dbname=commercepilot_eval_local user=commercepilot_retail_app'
+uv run --locked python -m commercepilot.eval_hub.runner prepare
+for split in dev holdout regression; do
+  uv run --locked python -m commercepilot.eval_hub.runner datasets-import \
+    "$split:v1" "datasets/$split/v1.jsonl" --reviewer 'local-review'
+done
+uv run --locked python -m commercepilot.eval_hub.runner run --dataset dev:v1 \
+  --agent baseline --output .commercepilot/eval/dev-baseline
+uv run --locked python -m commercepilot.eval_hub.runner run --dataset regression:v1 \
+  --case reg_grouped_revision_amount --output .commercepilot/eval/regression
+```
+
+`--output` 生成 JSON 和 Markdown。`report RUN_ID` 可重新导出，`trace TRACE_ID` 可查看本地轨迹。
+`compare RUN_ID RUN_ID [RUN_ID]` 对照同问题、模型、快照及运行限制下的不同 Agent。
+真实模型运行使用 `--live`，可配置 `--max-model-calls`、`--max-tokens` 和
+`--max-cost-cny-micros`，金额上限需同时配置输入与输出单价。默认离线。评测用例全部通过时
+`run` 退出 0，有失败、错误、超时或预算跳过时退出 1，并照常写入报告。
+
+审核人可通过 `bad-case-create --result-id RESULT_ID` 从报告的失败行建案，通过
+`bad-case-update` 推进审核、回归收录、修复和验证。命令、实测与限制见
+[M7 学习笔记](docs/learning/09-data-eval-hub.md)。
+
 ## 验证与停止
 
 ```bash
