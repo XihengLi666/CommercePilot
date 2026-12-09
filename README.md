@@ -110,7 +110,7 @@ uv run --locked python -m commercepilot harness-compare --trials 3
 
 选择 `multi` 时，至少覆盖两个类目且活动不少于三天的大促会委托经营分析、市场研究和供应链三个角色，最多同时运行两个。简单经营查询和常规直降由主 Agent 处理。主 Agent 使用 Promotion Planning Skill，查询历史活动及适用政策，再交由决策引擎计算价格、数量、补贴和缺货风险。
 
-设置 `COMMERCEPILOT_AGENT_VARIANT=multi` 后启动 FastAPI，可沿用上面的修订与确认流程。运行返回角色发现、查询 ID 和降级提示，完整报告位于 `GET /runs/{run_id}/reports`。同快照预算修订可以复用已有调查。切换到库存修订快照时，可以先为该快照建立知识索引，使版本相同且权限相同的报告继续复用。
+设置 `COMMERCEPILOT_AGENT_VARIANT=multi` 后启动 FastAPI，可沿用上面的修订与确认流程。运行返回角色发现、查询 ID 和降级提示，完整报告位于 `GET /runs/{run_id}/reports`。同快照预算修订可以复用已有调查。切换到库存修订快照时，可执行 `knowledge-ingest --snapshot-id retail-v1-2026-10-31-inventory-v2`，使知识依赖和权限均匹配的报告继续复用。
 
 `harness-compare` 在同一快照上运行 `baseline`、`deep_single` 和 `multi`，报告数值一致性、分角色 token、子任务次数及并行度。实测与限制见 [M6 学习笔记](docs/learning/08-specialist-delegation.md)。
 

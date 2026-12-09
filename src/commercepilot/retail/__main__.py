@@ -67,7 +67,8 @@ def main() -> int:
     ask.add_argument("--agent", choices=AGENT_VARIANTS)
     comparison = commands.add_parser("harness-compare", help="对照 baseline、deep_single 与 multi")
     comparison.add_argument("--trials", type=int, default=3, choices=range(1, 4))
-    commands.add_parser("knowledge-ingest", help="分块并索引冻结经营知识")
+    ingest = commands.add_parser("knowledge-ingest", help="分块并索引冻结经营知识")
+    ingest.add_argument("--snapshot-id", default=SNAPSHOT_ID)
     commands.add_parser("mcp-smoke", help="验证 stdio 工具、资源与 Prompt")
     rag_eval = commands.add_parser("rag-eval", help="对照 dense 与 hybrid 检索")
     rag_eval.add_argument("--dataset", type=Path, default=Path("datasets/dev/rag-v1.json"))
@@ -110,7 +111,7 @@ def main() -> int:
             case "harness-compare":
                 output = compare_harness(app, args.trials)
             case "knowledge-ingest":
-                output = ingest_knowledge(database.admin_dsn(), SNAPSHOT_ID)
+                output = ingest_knowledge(database.admin_dsn(), args.snapshot_id)
             case "rag-eval":
                 output = evaluate_retrieval(app, SNAPSHOT_ID, AS_OF, DOMAINS, args.dataset)
             case "mcp-smoke":
