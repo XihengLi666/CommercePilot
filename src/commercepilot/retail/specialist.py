@@ -14,6 +14,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 from openai import APIError
 
+from commercepilot.retail.campaign import KEY_SKUS
 from commercepilot.retail.delegation import ACTIVE_TASK, ResearchTask
 from commercepilot.retail.harness import HarnessStop, guarded_model_call
 from commercepilot.retail.mcp_client import RetailMcp, ToolFailure, open_mcp
@@ -100,9 +101,9 @@ def _tools(role: ResearchRole):
         if data.get("snapshot_id", coordinator.snapshot_id) != coordinator.snapshot_id:
             raise ToolFailure("SNAPSHOT_MISMATCH", "研究返回了不匹配的经营快照。")
         evidence = [row["id"] for row in data.get("evidence", [])]
-        rows = sorted(data.get("items", []), key=lambda row: (row["sku"] != "LAP-A", row["sku"]))[
-            :4
-        ]
+        rows = sorted(
+            data.get("items", []), key=lambda row: (row["sku"] not in KEY_SKUS, row["sku"])
+        )[:4]
         if operation == "get_product":
             rows = [
                 {key: data[key] for key in ("sku", "category", "model_spec", "list_price_cents")}
@@ -196,7 +197,7 @@ class ResearchDemoModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=result)])
 
 
-def _role_skill(role: ResearchRole) -> str:
+def role_skill(role: ResearchRole) -> str:
     return (
         files("commercepilot.retail")
         .joinpath(f"skills/{role.skill_slug}/SKILL.md")
@@ -211,7 +212,7 @@ def _native_child(role: ResearchRole, model, demo: bool):
         "supply": "get_supply_risk",
     }[role.domain]
     chat = ResearchDemoModel(operator=operator) if demo else model
-    skill = _role_skill(role)
+    skill = role_skill(role)
     agent = create_agent(
         chat,
         _tools(role),

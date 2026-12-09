@@ -1,11 +1,15 @@
 import os
 from copy import deepcopy
 from dataclasses import asdict
-from uuid import uuid4
+from uuid import UUID, uuid4
+
+from psycopg import sql
 
 from commercepilot.retail.decision_models import CampaignRequest, Snapshot
 from commercepilot.retail.fixtures import content_hash
 from commercepilot.retail.knowledge import OFFLINE_MODEL
+from commercepilot.retail.research_contracts import ROLES
+from commercepilot.retail.specialist import SPECIALIST_VERSION, role_skill
 from commercepilot.retail.workflow_storage import MAX_REPORT_BYTES, bounded_json
 
 REPORT_VERSION = "retail-reports-v1-mcp-1.30.0"
@@ -99,6 +103,89 @@ def research_inputs(
     )
 
 
+def specialist_fingerprints(conn, snapshot_id: str, request: CampaignRequest, owner: str) -> dict:
+    """Fingerprint the read surfaces, including historical comparison and optional retrieval."""
+    categories = list(request.categories)
+    args = (snapshot_id, categories)
+
+    def rows(table: str, sku_column: str = "sku"):
+        query = sql.SQL(
+            """
+            SELECT to_jsonb(t) - 'snapshot_id' AS fact FROM business.{} t
+            JOIN business.products p ON p.snapshot_id = t.snapshot_id AND p.sku = t.{}
+            WHERE t.snapshot_id = %s AND p.active AND p.category = ANY(%s)
+            ORDER BY fact
+            """
+        ).format(sql.Identifier(table), sql.Identifier(sku_column))
+        return conn.execute(query, args).fetchall()
+
+    catalog = rows("products")
+    sales = conn.execute(
+        """
+        SELECT to_jsonb(o) - 'snapshot_id' AS order_fact, to_jsonb(i) - 'snapshot_id' AS item
+        FROM business.order_items i
+        JOIN business.orders o USING (snapshot_id, order_id)
+        JOIN business.products p USING (snapshot_id, sku)
+        WHERE i.snapshot_id = %s AND p.active AND p.category = ANY(%s)
+        ORDER BY order_fact, item
+        """,
+        args,
+    ).fetchall()
+    inputs = {
+        "business": (sales, rows("traffic_daily")),
+        "market": rows("competitor_prices", "matched_sku"),
+        "supply": (sales, rows("inventory_snapshots"), rows("purchase_orders")),
+    }
+    embedding = os.getenv("COMMERCEPILOT_EMBEDDING_MODEL") or OFFLINE_MODEL
+    index = conn.execute(
+        """
+        SELECT d.domain, c.doc_id, c.version, c.chunk_index, c.checksum, c.owner_id
+        FROM app.knowledge_chunks c
+        JOIN business.knowledge_documents d USING (snapshot_id, doc_id, version)
+        WHERE c.snapshot_id = %s AND c.embedding_model = %s AND d.effective_at <= %s
+          AND (c.owner_id IS NULL OR c.owner_id = %s)
+        ORDER BY d.domain, c.doc_id, c.version, c.chunk_index
+        """,
+        (snapshot_id, embedding, request.as_of, owner),
+    ).fetchall()
+    common = (
+        SPECIALIST_VERSION,
+        REPORT_VERSION,
+        os.getenv("COMMERCEPILOT_MODEL") or "demo",
+        os.getenv("COMMERCEPILOT_MODEL_BASE_URL"),
+        embedding,
+        os.getenv("COMMERCEPILOT_EMBEDDING_BASE_URL"),
+        os.getenv("COMMERCEPILOT_EMBEDDING_MIN_SCORE"),
+        request.as_of,
+        request.lookback_days,
+        categories,
+        owner,
+        catalog,
+    )
+    return {
+        role.domain: content_hash(
+            (
+                common,
+                role_skill(role),
+                inputs[role.domain],
+                [r for r in index if r["domain"] == role.domain],
+            )
+        )
+        for role in ROLES
+    }
+
+
+def prepare_specialist_report(cached: dict, snapshot_id: str, version: int) -> dict:
+    payload = deepcopy(cached["payload"])
+    if cached["snapshot_id"] != snapshot_id:
+        payload["source_report_id"] = payload["report_id"]
+        payload["report_id"] = str(uuid4())
+        payload["snapshot_id"] = snapshot_id
+        payload["task_scope"]["snapshot_id"] = snapshot_id
+        payload["requirements_version"] = version
+    return payload
+
+
 def find_report(conn, thread_id, snapshot_id: str, domain: str, fingerprint: str):
     return conn.execute(
         """
@@ -121,7 +208,15 @@ def rebind_research(cached: dict, snapshot_id: str) -> dict:
 
 
 def report_ref(
-    conn, thread_id, snapshot_id: str, domain: str, fingerprint: str, payload: dict, cached
+    conn,
+    thread_id,
+    snapshot_id: str,
+    domain: str,
+    fingerprint: str,
+    payload: dict,
+    cached,
+    *,
+    specialist: bool = False,
 ):
     if cached and cached["snapshot_id"] == snapshot_id:
         return {
@@ -130,9 +225,9 @@ def report_ref(
             "action": "reused",
             "snapshot_id": snapshot_id,
         }
-    report_id = uuid4()
+    report_id = UUID(payload["report_id"]) if specialist else uuid4()
     origin = cached["report_id"] if cached else None
-    if cached:
+    if cached and not specialist:
         payload = rebind_research(cached, snapshot_id)
     document, _ = bounded_json(payload, MAX_REPORT_BYTES)
     conn.execute(

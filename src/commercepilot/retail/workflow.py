@@ -45,6 +45,7 @@ from commercepilot.retail.knowledge import policy_conflicts
 from commercepilot.retail.mcp_client import ToolFailure, open_mcp
 from commercepilot.retail.metrics import AnalysisScope
 from commercepilot.retail.promotions import PromotionRequest, preview_promotion
+from commercepilot.retail.research_contracts import eligible_roles
 from commercepilot.retail.validation import validate_proposal
 from commercepilot.retail.workflow_models import (
     Confirmation,
@@ -54,9 +55,11 @@ from commercepilot.retail.workflow_models import (
 )
 from commercepilot.retail.workflow_reports import (
     find_report,
+    prepare_specialist_report,
     rebind_research,
     report_ref,
     research_inputs,
+    specialist_fingerprints,
 )
 from commercepilot.retail.workflow_storage import (
     MAX_ARTIFACT_BYTES,
@@ -466,6 +469,7 @@ class RetailWorkflow:
         metadata = read_snapshot(conn, snapshot_id)
         research, report_refs = None, []
         campaign = None
+        specialist_deps, specialist_cache, specialist_payloads = {}, {}, {}
         if kind in {"campaign", "review"}:
             campaign = CampaignRequest.model_validate(prepared["request"])
             intent = Intent(AnalysisScope(), campaign=campaign, review=kind == "review")
@@ -481,7 +485,18 @@ class RetailWorkflow:
                 )
                 if cached_marketing:
                     research = rebind_research(cached_marketing, snapshot_id)
-                for domain, (fingerprint, payload) in inputs.items():
+                if self.agent.variant == "multi" and eligible_roles(campaign):
+                    specialist_deps = specialist_fingerprints(
+                        conn, snapshot_id, campaign, str(owner)
+                    )
+                    for domain, fingerprint in specialist_deps.items():
+                        cached = find_report(conn, thread_id, snapshot_id, domain, fingerprint)
+                        if cached and cached["payload"].get("status") == "ok":
+                            specialist_cache[domain] = cached
+                            specialist_payloads[domain] = prepare_specialist_report(
+                                cached, snapshot_id, campaign.requirements_version
+                            )
+                for domain, (fingerprint, payload) in inputs.items() if not specialist_deps else ():
                     cached = find_report(conn, thread_id, snapshot_id, domain, fingerprint)
                     report_refs.append(
                         report_ref(
@@ -515,7 +530,12 @@ class RetailWorkflow:
                     self.dsn, owner=str(owner), snapshot_id=snapshot_id, as_of=metadata["as_of"]
                 ) as client:
                     return await runner.run_prepared(
-                        text, intent, client, history=history, cached_research=research
+                        text,
+                        intent,
+                        client,
+                        history=history,
+                        cached_research=research,
+                        cached_specialists=specialist_payloads,
                     )
             finally:
                 if runner is not self.agent:
@@ -536,6 +556,20 @@ class RetailWorkflow:
                         marketing_hash,
                         facts,
                         cached_marketing,
+                    )
+                )
+        for domain, payload in output.get("data", {}).get("specialist_reports", {}).items():
+            if payload["status"] == "ok":
+                report_refs.append(
+                    report_ref(
+                        conn,
+                        thread_id,
+                        snapshot_id,
+                        domain,
+                        specialist_deps[domain],
+                        payload,
+                        specialist_cache.get(domain),
+                        specialist=True,
                     )
                 )
         return output, report_refs

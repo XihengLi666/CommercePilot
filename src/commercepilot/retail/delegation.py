@@ -32,7 +32,7 @@ class Delegation:
     @contextmanager
     def dispatch(self, role: ResearchRole, tool_id: str):
         self.dispatched.add(role.name)
-        task = ResearchTask(self, role, uuid4().hex, tool_id)
+        task = ResearchTask(self, role, str(uuid4()), tool_id)
         token = ACTIVE_TASK.set(task)
         try:
             yield task
