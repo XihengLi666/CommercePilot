@@ -22,6 +22,7 @@ from openai import APIError
 from psycopg.types.json import Jsonb
 
 from commercepilot.retail.agent import (
+    CATEGORIES,
     COMPLEX,
     EXCLUSION,
     SKU_CODE,
@@ -44,6 +45,7 @@ from commercepilot.retail.fixtures import content_hash
 from commercepilot.retail.knowledge import policy_conflicts
 from commercepilot.retail.mcp_client import ToolFailure, open_mcp
 from commercepilot.retail.metrics import AnalysisScope
+from commercepilot.retail.model_usage import ModelUsage, track_turn_usage
 from commercepilot.retail.promotions import PromotionRequest, preview_promotion
 from commercepilot.retail.research_contracts import eligible_roles
 from commercepilot.retail.validation import validate_proposal
@@ -81,6 +83,14 @@ NATURAL_EXCLUSIONS = re.compile(
     r"((?:[A-Z]{3}-[A-Z0-9]{1,5})(?:\s*(?:、|,|和|及)\s*[A-Z]{3}-[A-Z0-9]{1,5})*)"
 )
 
+METRIC_FOLLOWUP = re.compile(
+    r"(?:那|那么|再看|还有)?(?:库存|积压(?:情况|商品)?|销量|销售额|毛利率?|流量|转化率|竞品价格)"
+    r"(?:呢|怎么样)?[?]?"
+)
+SCOPE_REFERENCE = re.compile(
+    r"(?:这个数据|这组数据|刚才(?:查的|的数据)?|上一条(?:数据)?)\s*是\s*(.+?)(?:的)?吗[?]?"
+)
+
 
 class FlowState(TypedDict, total=False):
     event: dict
@@ -95,6 +105,7 @@ class FlowState(TypedDict, total=False):
     pending: dict | None
     result: dict
     compression_count: int
+    metric_scope: dict | None
 
 
 def natural_revision(message: str, current: dict | None) -> Revision | None:
@@ -164,11 +175,23 @@ def _compact(
 
 
 class RetailWorkflow:
-    def __init__(self, dsn: str, agent: OperationsAgent | None = None):
+    def __init__(
+        self, dsn: str, agent: OperationsAgent | None = None,
+        models: dict[str, OperationsAgent] | None = None,
+    ):
         self.dsn = dsn
         self.agent = agent or OperationsAgent(dsn)
+        self.models = models if models is not None else {self.agent.model: self.agent}
+
+    def selected_agent(self, model: str | None) -> OperationsAgent:
+        if model is None:
+            return self.agent
+        if model not in self.models:
+            raise ValueError("所选模型未配置，请刷新工作台后重试。")
+        return self.models[model]
 
     def submit(self, owner: UUID, thread_id: UUID, event: ThreadMessage) -> dict:
+        self.selected_agent(event.model)
         with locked_thread(self.dsn, owner, thread_id) as conn, workflow_connection(self.dsn) as cp:
             graph = self._graph(conn, PostgresSaver(cp))
             config = {"configurable": {"thread_id": str(thread_id)}}
@@ -297,7 +320,34 @@ class RetailWorkflow:
                         review=True,
                     )
                 else:
+                    normalized = normalize_question(origin).strip()
+                    if reference := SCOPE_REFERENCE.fullmatch(normalized):
+                        last_scope = (state.get("result") or {}).get("metric_scope")
+                        if last_scope is None:
+                            raise ValueError("请先查询一次经营数据，再核对它的类目。")
+                        expected = CATEGORIES.get(reference[1])
+                        if expected is None:
+                            raise ValueError("请选择显示器、键盘、手机或笔记本来核对查询范围。")
+                        category = last_scope["category"]
+                        label = next((name for name, key in CATEGORIES.items() if key == category),
+                                     "全部类目")
+                        if last_scope.get("sku"):
+                            label = f"{label} {last_scope['sku']}"
+                        prefix = "是。" if category == expected else "上一条查询的范围不同。"
+                        return {
+                            "snapshot_id": snapshot_id,
+                            "clarification": None,
+                            "prepared": {"kind": "scope_answer", "text": text,
+                                         "message": f"{prefix}实际查询范围为{label}。"},
+                        }
                     intent = check_question(origin)
+                    if (
+                        not intent.promotion and not intent.campaign
+                        and state.get("metric_scope") and METRIC_FOLLOWUP.fullmatch(normalized)
+                    ):
+                        intent = replace(intent, scope=AnalysisScope.model_validate(
+                            state["metric_scope"]
+                        ))
                 if intent.review:
                     return {
                         "snapshot_id": snapshot_id,
@@ -343,8 +393,8 @@ class RetailWorkflow:
                     }
                 request = intent.campaign
                 if not any(
-                    label in origin
-                    for label in ("键盘", "笔记本", "手机", "显示器", "跨品类", "全品类")
+                    label in normalize_question(origin)
+                    for label in (*CATEGORIES, "跨品类", "全品类")
                 ):
                     if values.get("category"):
                         request = request.model_copy(update={"categories": (values["category"],)})
@@ -405,16 +455,25 @@ class RetailWorkflow:
             *state.get("messages", []),
             HumanMessage(prepared["text"], id=f"{event.message_id}-user"),
         ]
-        messages, compression = _compact(messages, self.agent)
+        agent = self.selected_agent(event.model)
+        turn_usage = ModelUsage()
+        try:
+            with track_turn_usage(turn_usage):
+                messages, compression = _compact(messages, agent)
+        except APIError:
+            compression = None
         compression_count = state.get("compression_count", 0) + bool(compression)
         if compression:
             compression["count"] = compression_count
         report_refs = []
-        if request_kind == "clarify":
-            output = {"status": "needs_input", "message": prepared["message"]}
+        if request_kind in {"clarify", "scope_answer"}:
+            output = {"status": "needs_input" if request_kind == "clarify" else "ok",
+                      "message": prepared["message"]}
         else:
             try:
-                output, report_refs = self._process(conn, owner, thread_id, state, messages[:-1])
+                output, report_refs = self._process(
+                    conn, owner, thread_id, state, messages[:-1], agent, turn_usage,
+                )
             except ToolFailure as exc:
                 output = {
                     "status": "timeout" if exc.code == "TIMEOUT" else "error",
@@ -434,12 +493,15 @@ class RetailWorkflow:
             report_refs,
             compression,
             started,
+            agent,
+            turn_usage.snapshot(),
         )
         messages.append(AIMessage(response["message"], id=f"{event.message_id}-assistant"))
         return {
             "result": response,
             "messages": messages,
             "compression_count": compression_count,
+            "metric_scope": response.get("metric_scope") or state.get("metric_scope"),
             "pending": proposal or state.get("pending"),
         }
 
@@ -468,7 +530,7 @@ class RetailWorkflow:
                 (thread_id, version),
             )
 
-    def _process(self, conn, owner, thread_id, state, history):
+    def _process(self, conn, owner, thread_id, state, history, agent, turn_usage):
         prepared = state["prepared"]
         kind = prepared["kind"]
         snapshot_id = state["snapshot_id"]
@@ -491,7 +553,7 @@ class RetailWorkflow:
                 )
                 if cached_marketing:
                     research = rebind_research(cached_marketing, snapshot_id)
-                if self.agent.variant == "multi" and eligible_roles(campaign):
+                if agent.variant == "multi" and eligible_roles(campaign):
                     specialist_deps = specialist_fingerprints(
                         conn, snapshot_id, campaign, str(owner)
                     )
@@ -526,28 +588,27 @@ class RetailWorkflow:
             # Each sync workflow call owns an event loop. HTTP pools cannot cross those loops.
             runner = (
                 OperationsAgent(
-                    self.dsn,
-                    variant=self.agent.variant,
-                    limits=self.agent.limits,
-                    usage=self.agent.usage,
+                    self.dsn, variant=agent.variant, limits=agent.limits,
+                    usage=agent.usage, model=agent.model,
                 )
-                if self.agent.mode == "model"
-                else self.agent
+                if agent.mode == "model"
+                else agent
             )
             try:
-                async with open_mcp(
-                    self.dsn, owner=str(owner), snapshot_id=snapshot_id, as_of=metadata["as_of"]
-                ) as client:
-                    return await runner.run_prepared(
-                        text,
-                        intent,
-                        client,
-                        history=history,
-                        cached_research=research,
-                        cached_specialists=specialist_payloads,
-                    )
+                with track_turn_usage(turn_usage):
+                    async with open_mcp(
+                        self.dsn, owner=str(owner), snapshot_id=snapshot_id, as_of=metadata["as_of"]
+                    ) as client:
+                        return await runner.run_prepared(
+                            text,
+                            intent,
+                            client,
+                            history=history,
+                            cached_research=research,
+                            cached_specialists=specialist_payloads,
+                        )
             finally:
-                if runner is not self.agent:
+                if runner is not agent:
                     await runner.aclose()
 
         # The nested async agent uses its own runtime rather than inheriting the sync graph saver.
@@ -582,7 +643,7 @@ class RetailWorkflow:
             )
         return output, report_refs
 
-    def _store(self, conn, state, event, output, refs, compression, started):
+    def _store(self, conn, state, event, output, refs, compression, started, agent, turn_usage):
         run_id = event.message_id
         version = state.get("requirements_version", 0)
         snapshot_id = state["snapshot_id"]
@@ -632,8 +693,8 @@ class RetailWorkflow:
             context={
                 "principal_id": state["owner_id"],
                 "thread_id": thread_id,
-                "agent_variant": self.agent.variant,
-                "model_id": getattr(self.agent.chat, "model_name", None) or "demo",
+                "agent_variant": agent.variant,
+                "model_id": agent.model,
                 "config_hash": content_hash((output.get("harness") or {}).get("limits")),
             },
         )
@@ -647,9 +708,12 @@ class RetailWorkflow:
             "snapshot_id": snapshot_id,
             "tool": output.get("tool"),
             "agent_mode": output.get("mode"),
-            "agent_variant": output.get("agent_variant", self.agent.variant),
-            "model": self.agent.model,
-            "question": event.message,
+            "agent_variant": output.get("agent_variant", agent.variant),
+            "model": agent.model,
+            "question": event.message or prepared["text"],
+            "asked_at": started.isoformat(),
+            "turn_usage": turn_usage,
+            "defaults": output.get("defaults", []),
             "harness": output.get("harness"),
             "model_usage": output.get("model_usage"),
             "artifact_ref": str(run_id) if document is not None else None,
@@ -674,9 +738,29 @@ class RetailWorkflow:
             }
         if metrics := data.get("totals"):
             response["facts"] = metrics
+            scope = data["scope"].copy()
+            if scope["sku"] and data["skus"]:
+                scope["category"] = data["skus"][0]["category"]
+            response["metric_scope"] = scope
+            response["metric_details"] = {
+                "as_of": data["as_of"],
+                "policy": data["policy"],
+                "candidate_skus": [sku["sku"] for sku in data["skus"] if sku["candidate"]],
+                "sku": data["skus"][0] if scope["sku"] and data["skus"] else None,
+            }
+        if output.get("tool") == "draft_direct_discount":
+            response["promotion_preview"] = {key: data.get(key) for key in (
+                "status", "max_subsidy_cents", "remaining_budget_cents",
+            )}
+            response["promotion_preview"]["item_count"] = len(data.get("items", []))
         if comparisons := data.get("comparisons"):
             response["facts"] = comparisons
         if data.get("strategies"):
+            response["base_scenarios"] = {
+                profile: {key: row[key] for key in ("revenue_cents", "margin_bps")}
+                for profile, entry in data["strategies"].items()
+                for row in entry.get("scenarios", []) if row["scenario_id"] == "base"
+            }
             response["strategies"] = {
                 profile: {
                     k: v

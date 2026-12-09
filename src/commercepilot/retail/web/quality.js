@@ -225,13 +225,15 @@ export function initQuality({ request, sessionRequest, node, notice, num, show }
         sessionRequest(path), sessionRequest(path + "/feedback"),
       ]);
       if (version !== runDetailVersion) return;
+      const usage = run.turn_usage || run.model_usage;
       const children = [
         detailHeading(run.question || "运行详情", badge(run.status)),
         node("p", run.message || "—", "quality-answer"),
         metadata([
           ["运行 ID", run.run_id], ["快照", run.snapshot_id], ["模型", stateLabel(run.model)],
           ["Agent 模式", run.agent_variant], ["Trace ID", run.trace_id],
-          ["Token 用量", run.model_usage ? num(run.model_usage.total_tokens) : null],
+          ["Token 用量", usage ? num(usage.total_tokens) : null],
+          ["缺少用量回执", usage?.unreported_calls ? num(usage.unreported_calls) : null],
         ]),
         node("h3", "工具轨迹"),
       ];

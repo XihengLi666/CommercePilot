@@ -1,8 +1,23 @@
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
 from threading import Lock
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
+
+_turn_usage: ContextVar[ModelUsage | None] = ContextVar("turn_usage", default=None)
+
+
+@contextmanager
+def track_turn_usage(usage: ModelUsage):
+    token = _turn_usage.set(usage)
+    try:
+        yield
+    finally:
+        _turn_usage.reset(token)
 
 
 class ModelUsage(BaseCallbackHandler):
@@ -34,6 +49,14 @@ class ModelUsage(BaseCallbackHandler):
             ),
             None,
         )
+        self._record_call(usage)
+
+    def _record_call(self, usage) -> None:
+        self._add_call(usage)
+        if (turn := _turn_usage.get()) is not None and turn is not self:
+            turn._add_call(usage)
+
+    def _add_call(self, usage) -> None:
         with self._lock:
             if usage is None:
                 self._counts["unreported_calls"] += 1
@@ -43,8 +66,7 @@ class ModelUsage(BaseCallbackHandler):
             self._counts["reported_calls"] += 1
 
     def on_llm_error(self, error: BaseException, **kwargs) -> None:
-        with self._lock:
-            self._counts["unreported_calls"] += 1
+        self._record_call(None)
 
     def snapshot(self) -> dict[str, int]:
         with self._lock:

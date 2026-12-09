@@ -65,7 +65,9 @@ export PGHOST="/tmp/commercepilot-retail-$(id -u)" PGPORT=55433
 uv run --locked --env-file .env uvicorn commercepilot.retail.api:create_app --factory --host 127.0.0.1 --port 8766
 ```
 
-In **Operations chat** (运营问答), use the **Current model** (当前模型) selector above the conversation. Choose the default cloud model, an additional model configured in `COMMERCEPILOT_MODEL_OPTIONS` (comma-separated), or the offline demo. The selection applies to subsequent workbench questions. The adjacent counter shows the selected model’s reported input, output, and total tokens since the service started. Main-agent, research, and conversation-summary calls from the server all contribute to their respective model, and calls without reported usage appear separately. Restarting resets the counters. CLI processes and embedding requests track usage separately. Check the provider dashboard for billing.
+In **Operations chat** (运营问答), use **Current model** (当前模型) to select a configured model for the next question. Use **Chat history** (历史对话) to create, switch, and delete conversations. Refreshing the page restores the selected conversation. Each question shows its Shanghai-time timestamp, model, and reported usage. The conversation total includes agent, specialist, and summarization calls. Missing provider receipts are shown separately, and saved usage survives service restarts. Check the provider dashboard for billing.
+
+For an existing database, run `uv run --locked python -m commercepilot migrate` with its usual database connection before restarting the API. Prior standalone questions are available with their original saved data. Deleting a conversation removes it from chat and the run list, blocks further access, and invalidates pending drafts. Local audit records are retained.
 
 Git ignores `.env`. Keep the key on the server and commit only the empty template. Rotate a key in the provider console if it has been disclosed.
 

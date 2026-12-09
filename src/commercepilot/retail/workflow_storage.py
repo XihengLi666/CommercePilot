@@ -55,7 +55,8 @@ def create_thread(dsn: str, owner: UUID) -> dict:
 
 def get_thread(conn, owner: UUID, thread_id: UUID) -> dict:
     row = conn.execute(
-        "SELECT * FROM app.operation_threads WHERE thread_id = %s AND owner_id = %s",
+        "SELECT * FROM app.operation_threads "
+        "WHERE thread_id = %s AND owner_id = %s AND deleted_at IS NULL",
         (thread_id, owner),
     ).fetchone()
     if row is None:
@@ -73,14 +74,92 @@ def locked_thread(dsn: str, owner: UUID, thread_id: UUID):
         ).fetchone()
         if not lock["locked"]:
             raise WorkflowConflict("任务正在处理，请稍后重试。")
+        get_thread(conn, owner, thread_id)
         yield conn
+
+
+THREAD_SUMMARY = """
+    SELECT t.thread_id, t.created_at, first_run.title,
+           COALESCE(totals.last_activity, t.created_at) AS last_activity,
+           jsonb_build_object(
+               'input_tokens', totals.input_tokens,
+               'output_tokens', totals.output_tokens,
+               'total_tokens', totals.total_tokens,
+               'unreported_calls', totals.unreported_calls
+           ) AS usage
+    FROM app.operation_threads t
+    LEFT JOIN LATERAL (
+        SELECT left(response->>'question', 48) AS title
+        FROM app.workflow_runs WHERE thread_id = t.thread_id AND response->>'question' IS NOT NULL
+        ORDER BY created_at, run_id LIMIT 1
+    ) first_run ON true
+    CROSS JOIN LATERAL (
+        SELECT max(asked_at) AS last_activity,
+               COALESCE(sum((usage->>'input_tokens')::bigint), 0)::bigint AS input_tokens,
+               COALESCE(sum((usage->>'output_tokens')::bigint), 0)::bigint AS output_tokens,
+               COALESCE(sum((usage->>'total_tokens')::bigint), 0)::bigint AS total_tokens,
+               COALESCE(sum((usage->>'unreported_calls')::bigint), 0)::bigint AS unreported_calls
+        FROM (
+            SELECT COALESCE((response->>'asked_at')::timestamptz, created_at) AS asked_at,
+                   COALESCE(NULLIF(response->'turn_usage', 'null'::jsonb),
+                                        response->'model_usage') AS usage
+            FROM app.workflow_runs WHERE thread_id = t.thread_id
+        ) run_usage
+    ) totals
+    WHERE t.owner_id = %(owner)s AND t.deleted_at IS NULL
+"""
+
+
+def list_threads(conn, owner: UUID, limit: int, offset: int) -> list[dict]:
+    return conn.execute(
+        THREAD_SUMMARY
+        + " ORDER BY last_activity DESC, t.thread_id LIMIT %(limit)s OFFSET %(offset)s",
+        dict(owner=owner, limit=limit, offset=offset),
+    ).fetchall()
+
+
+def thread_history(conn, owner: UUID, thread_id: UUID, limit: int, offset: int) -> dict:
+    thread = conn.execute(
+        THREAD_SUMMARY + " AND t.thread_id = %(thread_id)s",
+        dict(owner=owner, thread_id=thread_id),
+    ).fetchone()
+    if thread is None:
+        raise LookupError("找不到当前会话的任务。")
+    rows = conn.execute(
+        """
+        SELECT r.response, r.created_at FROM app.workflow_runs r
+        JOIN app.operation_threads t USING (thread_id)
+        WHERE r.thread_id = %s AND t.owner_id = %s AND t.deleted_at IS NULL
+        ORDER BY r.created_at DESC, r.run_id DESC LIMIT %s OFFSET %s
+        """,
+        (thread_id, owner, limit + 1, offset),
+    ).fetchall()
+    turns = [
+        {**row["response"], "asked_at": row["response"].get("asked_at") or row["created_at"]}
+        for row in reversed(rows[:limit])
+    ]
+    return {**thread, "turns": turns, "has_older": len(rows) > limit}
+
+
+def delete_thread(dsn: str, owner: UUID, thread_id: UUID) -> dict:
+    with locked_thread(dsn, owner, thread_id) as conn, conn.transaction():
+        conn.execute(
+            "UPDATE app.operation_threads SET deleted_at = now() WHERE thread_id = %s",
+            (thread_id,),
+        )
+        conn.execute(
+            "UPDATE app.workflow_proposals SET status = 'invalidated', decided_at = now() "
+            "WHERE thread_id = %s AND status = 'pending'",
+            (thread_id,),
+        )
+    return {"thread_id": thread_id, "deleted": True}
 
 
 def get_run(conn, owner: UUID, run_id: UUID) -> dict:
     row = conn.execute(
         """
         SELECT r.* FROM app.workflow_runs r JOIN app.operation_threads t USING (thread_id)
-        WHERE r.run_id = %s AND t.owner_id = %s
+        WHERE r.run_id = %s AND t.owner_id = %s AND t.deleted_at IS NULL
         """,
         (run_id, owner),
     ).fetchone()
@@ -99,7 +178,7 @@ def list_runs(conn, owner: UUID, limit: int, offset: int, *,
                r.response->>'trace_id' AS trace_id, r.response->>'model' AS model,
                r.response->>'agent_variant' AS agent_variant, r.response->>'tool' AS tool
         FROM app.workflow_runs r JOIN app.operation_threads t USING (thread_id)
-        WHERE t.owner_id = %(owner)s
+        WHERE t.owner_id = %(owner)s AND t.deleted_at IS NULL
           AND (%(status)s::text IS NULL OR r.response->>'status' = %(status)s)
           AND (%(model)s::text IS NULL OR r.response->>'model' = %(model)s)
           AND (%(agent)s::text IS NULL OR r.response->>'agent_variant' = %(agent)s)

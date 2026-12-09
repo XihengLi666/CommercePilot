@@ -115,7 +115,7 @@ class Intent:
 
 
 def normalize_question(message: str) -> str:
-    text = normalize("NFKC", message).upper()
+    text = normalize("NFKC", message).upper().replace("显示屏", "显示器")
     return re.sub(r"(?<![\d,])\d{1,3}(?:,\d{3})+(?![\d,])",
                   lambda match: match[0].replace(",", ""), text)
 

@@ -71,21 +71,38 @@
     </section>
 
     <section id="page-assistant" class="page" hidden aria-labelledby="page-title">
-      <div class="split">
+      <div class="chat-layout">
+        <aside class="panel chat-sidebar" aria-label="对话历史">
+          <header class="panel-header">
+            <h2>历史对话</h2>
+            <button class="secondary" id="new-chat" type="button">新对话</button>
+          </header>
+          <div id="chat-list" class="chat-list" aria-label="已保存的对话"></div>
+          <button class="run-link" id="more-chats" type="button" hidden>更多对话</button>
+        </aside>
         <section class="panel conversation">
-          <header class="panel-header"><h2>运营 Agent</h2></header>
+          <header class="panel-header">
+            <h2 id="chat-title">新对话</h2>
+            <button class="secondary delete-chat" id="delete-chat" type="button" hidden>删除对话</button>
+          </header>
           <div class="model-toolbar">
             <label for="model-select">当前模型
               <select id="model-select" disabled><option value="">正在读取模型</option></select>
             </label>
             <div class="model-status" aria-live="polite">
-              <span>当前模型累计用量</span>
-              <strong id="model-usage">正在读取…</strong>
+              <span>本对话累计用量</span>
+              <strong id="model-usage">0 tokens</strong>
               <span id="model-usage-details"></span>
             </div>
           </div>
-          <div class="messages" id="messages" role="log" aria-live="polite">
-            <p class="message assistant">可以查询经营数据、试算单品直降、规划大促或复盘模拟活动。</p>
+          <button class="run-link" id="older-turns" type="button" hidden>加载更早的消息</button>
+          <div class="messages" id="messages" role="log" aria-live="polite"></div>
+          <p class="quiet chat-status" id="chat-status" role="status"></p>
+          <div id="chat-examples" class="chat-examples">
+            <button class="example" type="button">最近 30 天键盘销量、库存和政策怎么样？</button>
+            <button class="example" type="button">显示屏库存</button>
+            <button class="example" type="button">键盘积压直降，预算 2 万元</button>
+            <button class="example" type="button">双十一大促，预算 50 万元，整体毛利至少 15%</button>
           </div>
           <form id="ask-form" class="ask-form">
             <label for="question" class="sr-only">经营问题</label>
@@ -93,13 +110,6 @@
             <button class="primary" type="submit">发送</button>
           </form>
         </section>
-        <aside class="panel side">
-          <header class="panel-header"><div><h2>查询示例</h2><p>每条消息独立查询</p></div></header>
-          <button class="example" type="button">最近 30 天键盘销量、库存和政策怎么样？</button>
-          <button class="example" type="button">MON-B 显示器的销量和竞品价格</button>
-          <button class="example" type="button">键盘积压直降，预算 2 万元</button>
-          <button class="example" type="button">双十一大促，预算 50 万元，整体毛利至少 15%</button>
-        </aside>
       </div>
     </section>
 

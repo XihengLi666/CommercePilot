@@ -22,6 +22,7 @@ class Revision(StrictModel):
 class ThreadMessage(StrictModel):
     message_id: UUID = Field(default_factory=uuid4)
     message: str | None = Field(default=None, min_length=1, max_length=500)
+    model: str | None = Field(default=None, min_length=1, max_length=200)
     requirements: CampaignRequest | None = None
     revision: Revision | None = None
 

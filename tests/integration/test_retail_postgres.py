@@ -1,7 +1,7 @@
 import asyncio
 import os
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -1286,7 +1286,22 @@ def test_workbench_model_selection_and_usage_from_ask_and_thread(native_database
         request = {**question, "message_id": message_id}
         assert client.post(url, headers=owner, json=request).json()["facts"]["units"] == 482
         assert client.post(url, headers=owner, json=request).status_code == 200
-        assert called_models == ["deepseek-flash", "deepseek-v4-pro", "deepseek-flash"]
+        pro_turn = _send(client, owner, thread, **question, model="deepseek-v4-pro")
+        assert pro_turn["model"] == "deepseek-v4-pro"
+        assert pro_turn["turn_usage"]["total_tokens"] == 212
+        second = _thread(client, owner)
+        _send(client, owner, second, **question, model="local-demo")
+        usage_by_thread = {
+            item["thread_id"]: item["usage"]
+            for item in client.get("/threads", headers=owner).json()["threads"]
+        }
+        assert usage_by_thread[thread] == {
+            "input_tokens": 340, "output_tokens": 24, "total_tokens": 364, "unreported_calls": 0,
+        }
+        assert usage_by_thread[second]["total_tokens"] == 0
+        assert called_models == [
+            "deepseek-flash", "deepseek-v4-pro", "deepseek-flash", "deepseek-v4-pro",
+        ]
         assert client.get("/operations/status").json()["usage"] == {
             "input_tokens": 280,
             "output_tokens": 24,
@@ -1294,3 +1309,57 @@ def test_workbench_model_selection_and_usage_from_ask_and_thread(native_database
             "reported_calls": 2,
             "unreported_calls": 0,
         }
+
+
+def test_workbench_conversations_restore_scope_time_and_delete(native_database):
+    admin, app = native_database
+    database.seed(admin)
+    with TestClient(create_app(app)) as client:
+        owner = _owner_headers(client)
+        other_owner = _owner_headers(client)
+        monitors, keyboards = _thread(client, owner), _thread(client, owner)
+        stock = _send(client, owner, monitors, message="显示屏库存")
+        assert stock["metric_scope"]["category"] == "monitor"
+        assert stock["turn_usage"]["total_tokens"] == 0
+        _send(client, owner, keyboards, message="最近30天键盘销量")
+        followup = _send(client, owner, monitors, message="那积压呢")
+        assert followup["metric_scope"] == stock["metric_scope"]
+        assert followup["facts"] == stock["facts"]
+        assert set(followup["metric_details"]["candidate_skus"]) <= {
+            sku["sku"] for sku in client.get(
+                f"/runs/{stock['run_id']}/artifact", headers=owner
+            ).json()["skus"]
+        }
+        reference = _send(client, owner, monitors, message="这个数据是显示屏吗")
+        assert reference["message"] == "是。实际查询范围为显示器。"
+        draft = _send(client, owner, keyboards, message="键盘积压直降，预算2万元")
+        assert draft["status"] == "awaiting_confirmation"
+        assert client.delete(f"/threads/{keyboards}", headers=other_owner).status_code == 404
+        assert client.get(f"/threads/{monitors}/turns", headers=other_owner).status_code == 404
+        assert not client.get("/threads", headers=other_owner).json()["threads"]
+
+    with TestClient(create_app(app)) as restarted:
+        index = restarted.get("/threads", headers=owner, params={"limit": 1}).json()
+        current = index["threads"][0]
+        assert index["has_more"] and current["thread_id"] == keyboards
+        assert current["title"] == "最近30天键盘销量"
+        url = f"/threads/{monitors}/turns"
+        history = restarted.get(url, headers=owner, params={"limit": 2}).json()
+        assert history["has_older"]
+        assert datetime.fromisoformat(history["last_activity"]) == datetime.fromisoformat(
+            reference["asked_at"]
+        )
+        assert [turn["run_id"] for turn in history["turns"]] == [
+            followup["run_id"], reference["run_id"],
+        ]
+        older = restarted.get(url, headers=owner, params={"offset": 2}).json()
+        assert [turn["asked_at"] for turn in older["turns"]] == [stock["asked_at"]]
+
+        assert restarted.delete(f"/threads/{keyboards}", headers=owner).status_code == 200
+        assert restarted.get(f"/threads/{keyboards}/turns", headers=owner).status_code == 404
+        assert _confirm(restarted, owner, draft).status_code == 404
+        assert restarted.get(f"/runs/{draft['run_id']}", headers=owner).status_code == 404
+        result = restarted.get("/threads", headers=owner).json()
+        assert [thread["thread_id"] for thread in result["threads"]] == [monitors]
+        continued = _send(restarted, owner, monitors, message="那库存呢")
+        assert continued["metric_scope"]["category"] == "monitor"

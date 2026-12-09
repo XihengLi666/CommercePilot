@@ -39,13 +39,16 @@ from commercepilot.retail.workflow_storage import (
     authenticate,
     create_session,
     create_thread,
+    delete_thread,
     get_artifact,
     get_run,
     list_feedback,
     list_runs,
+    list_threads,
     preferences,
     save_feedback,
     save_workbench_run,
+    thread_history,
 )
 
 WEB_ROOT = Path(__file__).with_name("web")
@@ -78,7 +81,7 @@ def create_app(dsn: str | None = None) -> FastAPI:
             name = name.strip()
             if name and name not in agents:
                 agents[name] = OperationsAgent(dsn, model=name)
-    workflow = RetailWorkflow(dsn, agent)
+    workflow = RetailWorkflow(dsn, agent, agents)
     scheme = HTTPBearer(auto_error=False)
     page = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
     # Cache each asset by content so a refreshed page never loads an older script.
@@ -185,6 +188,34 @@ def create_app(dsn: str | None = None) -> FastAPI:
     @app.post("/threads", status_code=201)
     def new_thread(owner: Owner):
         return _reply(lambda: create_thread(dsn, owner))
+
+    @app.get("/threads")
+    def threads(
+        owner: Owner, limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        def read():
+            with database.workflow_connection(dsn) as conn:
+                rows = list_threads(conn, owner, limit + 1, offset)
+                return {"threads": rows[:limit], "has_more": len(rows) > limit}
+
+        return _reply(read)
+
+    @app.get("/threads/{thread_id}/turns")
+    def turns(
+        thread_id: UUID, owner: Owner, limit: Annotated[int, Query(ge=1, le=100)] = 30,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        def read():
+            with database.workflow_connection(dsn) as conn, conn.transaction():
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                return thread_history(conn, owner, thread_id, limit, offset)
+
+        return _reply(read)
+
+    @app.delete("/threads/{thread_id}")
+    def remove_thread(thread_id: UUID, owner: Owner):
+        return _reply(lambda: delete_thread(dsn, owner, thread_id))
 
     @app.get("/threads/{thread_id}")
     def thread(thread_id: UUID, owner: Owner):
