@@ -7,6 +7,8 @@ name = "commercepilot"
 version = "0.2.0"
 description = "本地运行的电商大促智能决策平台"
 requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = [
     "deepagents==0.7.46",
     "fastapi>=0.115,<1",

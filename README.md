@@ -1,11 +1,26 @@
-# CommercePilot · 电商大促智能决策平台
+# CommercePilot
 
-CommercePilot 模拟一家自营数码电商的经营分析与促销决策。工作台支持经营查询、常规直降、大促策略比较和模拟活动复盘。所有企业和商品数据来自固定种子。
+[简体中文](README.zh-CN.md) · [V4.1 specification](PROJECT_SPEC.md) · [Milestone log](docs/PROGRESS.md)
 
-## macOS 原生启动
+CommercePilot is a local decision simulator for a fictional electronics retailer. It answers sales and inventory questions, drafts single-SKU discounts, compares campaign strategies, revises plans, and replays simulated outcomes. Its fixed-seed snapshot covers four categories, 60 SKUs, and 180 days of history. Orders, traffic, inventory, competitors, policies, and evaluation cases are synthetic. Approval records a local decision. It never changes a business snapshot or performs a real transaction.
+
+## Architecture
+
+`CLI / FastAPI → LangGraph workflow → operations agent → stdio MCP → PostgreSQL / pgvector`
+
+- `baseline` runs a LangChain agent. `deep_single` uses the Deep Agents harness. `multi` delegates complex research to up to three specialists in business analysis, market research, and supply. The main agent handles promotion planning in all three modes.
+- All three modes use the same deterministic decision engine and independent validator. They enforce the full-redemption budget, SKU and portfolio margins, inventory, and key-SKU stockout limits. Money uses integer CNY cents, rates use basis points, and operating dates use the Asia/Shanghai calendar.
+- PostgreSQL stores frozen business snapshots, checkpoints, preferences, and local traces. The evaluation database keeps expected answers outside the application role. Its runner checks outcomes against independent SQL, documented fixtures, and arithmetic rules.
+
+## Quick start on macOS
+
+Install [Homebrew](https://brew.sh/) first. Run commands from the checkout root. The default demo uses offline models and embeddings. It needs no cloud keys or Docker.
 
 ```bash
-brew install postgresql@18 pgvector
+git clone https://github.com/XihengLi666/CommercePilot.git
+cd CommercePilot
+brew install uv postgresql@18 pgvector jq
+uv python install 3.12
 uv sync --locked
 sh scripts/retail-db.sh start
 export PGHOST="/tmp/commercepilot-retail-$(id -u)" PGPORT=55433
@@ -13,156 +28,70 @@ uv run --locked python -m commercepilot migrate
 uv run --locked python -m commercepilot seed
 uv run --locked python -m commercepilot knowledge-ingest
 uv run --locked python -m commercepilot health
+uv run --locked python -m commercepilot mcp-smoke
+```
+
+The script starts an independent cluster under `.commercepilot/retail/pgdata` and listens on a private Unix socket. Export the same `PGHOST` and `PGPORT` in each additional terminal. For an existing local PostgreSQL instance, supply `COMMERCEPILOT_RETAIL_ADMIN_DSN` and `COMMERCEPILOT_RETAIL_DSN` for separate migration and application roles.
+
+```bash
 uv run --locked uvicorn commercepilot.retail.api:create_app --factory --host 127.0.0.1 --port 8766
 ```
 
-打开 [运营工作台](http://127.0.0.1:8766/) 或 [API 文档](http://127.0.0.1:8766/docs)。工作台按类目和时间筛选成交、毛利、库存及积压标记。运营 Agent 可用自然语言访问相同指标，直降表单可指定活动窗口、单品毛利下限和排除 SKU。
+Open the [operations workbench](http://127.0.0.1:8766/) or [OpenAPI UI](http://127.0.0.1:8766/docs). The workbench and sample questions use Chinese. Stop the API with Ctrl+C, then run `sh scripts/retail-db.sh stop`.
 
-数据库 `commercepilot_retail` 通过私有 Unix socket 访问，数据目录在 `.commercepilot/retail/pgdata`。应用身份可读业务表，运行轨迹单独写入 `observability`。连接已有 PostgreSQL 可设置 `COMMERCEPILOT_RETAIL_ADMIN_DSN` 和 `COMMERCEPILOT_RETAIL_DSN`。
+## Golden Demo
 
-## CLI 示例
+The default sample asks for a seven-day cross-category campaign with a CNY 500,000 subsidy ceiling and a 15% minimum portfolio margin. The JSON includes a no-promotion baseline, growth/balanced/profit strategies, and low/base/high demand scenarios. Review daily quantities, budget headroom, and the maximum key-SKU shortage risk in that output.
 
 ```bash
-uv run --locked python -m commercepilot snapshot
-uv run --locked python -m commercepilot metrics --category keyboard --days 30
 uv run --locked python -m commercepilot ask '最近30天键盘销量和库存怎么样？'
-uv run --locked python -m commercepilot promotion --category keyboard \
-  --budget-cents 2000000 --start 2026-11-05 --campaign-days 7 --discount 10 --exclude KEY-D
-```
-
-默认用本地演示模型。配置 `COMMERCEPILOT_MODEL`、`COMMERCEPILOT_MODEL_API_KEY`，以及兼容端点所需的 `COMMERCEPILOT_MODEL_BASE_URL`，即可启用云端工具调用。真实模型负责选择受限工具，SQL 和直降校验负责数值。启用时查询文本会发送至配置的模型服务。
-
-常规直降草稿按全额兑换占用补贴预算，校验单品政策毛利、活动期限和安全库存。大促的组合毛利、缺货情景和策略优化通过下面的 `campaign` 命令运行。
-
-问答支持明确的直降档位、开始日、活动天数和单品毛利下限。例如「键盘直降 10%，预算 2 万元，活动最多 3 天」按 3 天试算。未指定的开始日、天数和折扣会随结果标出默认值。需要排除 SKU 时使用直降表单或 CLI 的 `--exclude`。如果问答无法解析显式条件，会先要求澄清。结构化 API 遇到未知字段会返回 `422`。
-
-## M2 大促 Golden Demo
-
-启动并导入原生数据库后运行。配置为 60 个 SKU、50 万元补贴、7 天活动、组合毛利率至少 15%。
-
-```bash
 uv run --locked python -m commercepilot campaign \
   --start 2026-11-05 --campaign-days 7 --budget-cents 50000000 \
   --min-portfolio-margin-bps 1500 > /tmp/commercepilot-golden.json
-```
-
-JSON 包含无促销基线、增长／均衡／利润三种策略，以及每种策略的悲观／基准／乐观情景、逐日销量和库存、预算余量、缺货和证据。命令无需模型凭据。可重复指定 `--category` 和 `--exclude`。用 `--profile profit --weights-bps 2000 6500 1500` 可以指定利润策略及销售额、毛利、清理率三项权重。实测结果和手算实验见 [M2 学习笔记](docs/learning/04-campaign-decision.md)。
-
-## M3 单 Agent、MCP 与 RAG
-
-```bash
-uv run --locked python -m commercepilot mcp-smoke
-uv run --locked python -m commercepilot ask '最近30天键盘销量、库存和促销政策'
-uv run --locked python -m commercepilot ask '双十一跨品类大促，预算50万元，整体毛利至少15%'
-uv run --locked python -m commercepilot ask '对比双十一增长均衡利润三种策略，预算50万元，组合毛利至少15%'
-uv run --locked python -m commercepilot ask '复盘双十一大促，预算50万元，整体毛利至少15%'
-uv run --locked python -m commercepilot rag-eval
-```
-
-`mcp-smoke` 会启动 stdio 子进程，验证经营查询工具、版本化政策资源和活动研究 Prompt。大促问答会返回历史活动、政策证据和三种策略。复盘用同一冻结输入及固定种子的隔离需求重放，比较计划指标与模拟执行结果。
-
-默认通过本地固定中文 n-gram 向量运行 dense／hybrid 检索。要使用兼容云端 Embedding API，配置 `.env.example` 中的 `COMMERCEPILOT_EMBEDDING_*` 环境变量并重跑 `knowledge-ingest`，然后以同一配置启动 API 或运行 CLI。云模式会发送模拟知识内容和检索查询。评测输出 Recall@5、MRR、引用校验、无答案及延迟。[M3 学习笔记](docs/learning/05-mcp-rag-baseline.md)
-
-## M4 动态修订与人工确认
-
-升级已有数据库时先运行 `uv sync --locked` 和 `uv run --locked python -m commercepilot migrate`，再启动 FastAPI。以下命令使用 `curl` 和 `jq`，从干净的基础快照生成草稿、修订和确认。
-
-```bash
-BASE=http://127.0.0.1:8766
-TOKEN=$(curl -fsS -X POST "$BASE/sessions" | jq -er .token)
-AUTH="Authorization: Bearer $TOKEN"
-THREAD=$(curl -fsS -X POST "$BASE/threads" -H "$AUTH" | jq -er .thread_id)
-FIRST=$(curl -fsS "$BASE/threads/$THREAD/messages" -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"message":"双十一跨品类大促，预算50万元，整体毛利至少15%"}')
-REVISED=$(curl -fsS "$BASE/threads/$THREAD/messages" -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"message":"预算降至35万元，排除 KEY-D"}')
-printf '%s\n' "$REVISED" | jq '{status, requirements_version, proposal, report_refs}'
-RUN=$(printf '%s' "$REVISED" | jq -er .run_id)
-CONFIRM=$(printf '%s' "$REVISED" | jq -c '{proposal_id: .proposal.proposal_id, requirements_version}')
-curl -fsS "$BASE/runs/$RUN/confirm" -H "$AUTH" -H 'Content-Type: application/json' -d "$CONFIRM"
-```
-
-持有同一令牌可以在服务重启后继续会话。修订也可传入 `revision` 对象和 `expected_requirements_version`。`GET /runs/{run_id}/reports` 和 `/scenarios` 分别读取研究报告和模拟情景；`GET /threads/{thread_id}` 读取结构化需求及待确认提案。在对话里发送「复盘本次活动」可对当前冻结计划做模拟复盘。确认接口只记录本地草稿的审批结果。
-
-`GET`、`PATCH` 和 `DELETE /memory/preferences` 管理同一令牌的跨会话偏好，例如 `{"category":"keyboard"}`，删除用 `?key=category`。通过 `COMMERCEPILOT_SUMMARY_TRIGGER_TOKENS` 可调节摘要阈值，默认 1800 个估算 token。隔离实验中可运行 `uv run --locked python -m commercepilot seed-inventory-revision` 启用新的库存样本，再发送 `{"revision":{"refresh_snapshot":true}}` 看报告重新绑定。该命令会改变持久工作流后续读取的活动快照。[M4 学习笔记](docs/learning/06-persistent-revision.md)
-
-## M5 Deep Agents 单 Agent
-
-启动并导入知识索引后，可以用同一问题选择 M4 基线或 M5 Harness。
-
-```bash
-uv run --locked python -m commercepilot ask --agent deep_single \
-  '对比双十一增长均衡利润三种策略，预算50万元，组合毛利至少15%'
-uv run --locked python -m commercepilot harness-compare --trials 3
-```
-
-设置 `COMMERCEPILOT_AGENT_VARIANT=deep_single` 后启动 FastAPI，可在已有的 M4 线程、修订和人工确认路径上使用 M5。默认模式仍为 `baseline`。复杂请求会使用原生待办、按需读取 Promotion Planning Skill、查询历史活动和营销政策、把证据写入任务虚拟文件并回读，然后调用同一个决策引擎。简单查询直接调用业务工具。
-
-结果中的 `harness` 记录模型、工具、MCP 调用、token、技能版本、文件引用和执行限制。默认关闭委托、宿主文件访问和命令执行。模型单价未知时费用标为 `unknown`；提供 `.env.example` 中的输入／输出单价和可选费用上限后，Harness 会按该费率判断是否继续调用。[M5 学习笔记](docs/learning/07-deep-single-harness.md)
-
-## M6 三个按需研究子 Agent
-
-```bash
 uv run --locked python -m commercepilot ask --agent multi \
   '双十一跨品类大促，预算50万元，整体毛利至少15%'
-uv run --locked python -m commercepilot harness-compare --trials 3
 ```
 
-选择 `multi` 时，至少覆盖两个类目且活动不少于三天的大促会委托经营分析、市场研究和供应链三个角色，最多同时运行两个。简单经营查询和常规直降由主 Agent 处理。主 Agent 使用 Promotion Planning Skill，查询历史活动及适用政策，再交由决策引擎计算价格、数量、补贴和缺货风险。
+The fixed snapshot has **482 keyboard units sold in the 30-day snapshot window**, measured over calendar days in Shanghai. See the [Chinese README](README.zh-CN.md#m4-动态修订与人工确认) for the full HTTP example. It creates a session, reduces the campaign budget to CNY 350,000, excludes `KEY-D`, and approves the revised local proposal. The same endpoint can replay the plan against an isolated fixed-seed demand path. The [decision engine notes](docs/learning/04-campaign-decision.md) explain the hand-checked four-SKU example and how the search reports feasibility.
 
-设置 `COMMERCEPILOT_AGENT_VARIANT=multi` 后启动 FastAPI，可沿用上面的修订与确认流程。运行返回角色发现、查询 ID 和降级提示，完整报告位于 `GET /runs/{run_id}/reports`。同快照预算修订可以复用已有调查。切换到库存修订快照时，可执行 `knowledge-ingest --snapshot-id retail-v1-2026-10-31-inventory-v2`，使知识依赖和权限均匹配的报告继续复用。
+## Evaluation and tests
 
-`harness-compare` 在同一快照上运行 `baseline`、`deep_single` 和 `multi`，报告数值一致性、分角色 token、子任务次数及并行度。实测与限制见 [M6 学习笔记](docs/learning/08-specialist-delegation.md)。
-
-## M7 Data Hub 与评测
-
-业务会话持有人可调用 `GET /runs?limit=20&offset=0` 查询自己的运行，并向
-`POST /runs/{run_id}/feedback` 提交 `{"rating":4,"note":"模拟反馈"}`。使用 M4 的
-Bearer 会话令牌。评测答案、结果和失败审核保存在仅管理身份可读写的 `evaluation` schema。
-
-评测使用原生 PostgreSQL 的独立数据库。沿用快速启动的 `PGHOST` 和 `PGPORT`。
+Run evaluation in a separate database. Feedback and Bad Cases link a failed trial to review, a regression case, a fix commit, and a verified rerun. Reports include the dataset hash, source commit, per-trial result, trace and artifact references, timing, and recorded model usage.
 
 ```bash
-"$(brew --prefix postgresql@18)/bin/createdb" commercepilot_eval_local
+PG_BIN="$(brew --prefix postgresql@18)/bin"
+"$PG_BIN/createdb" commercepilot_eval_local
 export COMMERCEPILOT_EVAL_ADMIN_DSN='dbname=commercepilot_eval_local'
 export COMMERCEPILOT_EVAL_APP_DSN='dbname=commercepilot_eval_local user=commercepilot_retail_app'
 uv run --locked python -m commercepilot.eval_hub.runner prepare
 for split in dev holdout regression; do
   uv run --locked python -m commercepilot.eval_hub.runner datasets-import \
-    "$split:v1" "datasets/$split/v1.jsonl" --reviewer 'local-review'
+    "$split:v1" "datasets/$split/v1.jsonl" --reviewer local-review
 done
 uv run --locked python -m commercepilot.eval_hub.runner run --dataset dev:v1 \
   --agent baseline --output .commercepilot/eval/dev-baseline
 uv run --locked python -m commercepilot.eval_hub.runner run --dataset regression:v1 \
-  --case reg_grouped_revision_amount --output .commercepilot/eval/regression
+  --case reg_grouped_revision_amount
 ```
 
-`--output` 生成 JSON 和 Markdown。`report RUN_ID` 可重新导出，`trace TRACE_ID` 可查看本地轨迹。
-`compare RUN_ID RUN_ID [RUN_ID]` 对照同问题、模型、快照及运行限制下的不同 Agent。
-真实模型运行使用 `--live`，可配置 `--max-model-calls`、`--max-tokens` 和
-`--max-cost-cny-micros`，金额上限需同时配置输入与输出单价。默认离线。评测用例全部通过时
-`run` 退出 0，有失败、错误、超时或预算跳过时退出 1，并照常写入报告。
-
-审核人可通过 `bad-case-create --result-id RESULT_ID` 从报告的失败行建案，通过
-`bad-case-update` 推进审核、回归收录、修复和验证。命令、实测与限制见
-[M7 学习笔记](docs/learning/09-data-eval-hub.md)。
-
-## 验证与停止
-
-```bash
-uv run --locked pytest -q
-uv run --locked ruff check src tests
-```
-
-真实 SQL 集成测试使用独立数据库。首次测试前创建专用数据库并配置连接。
+For the complete test suite, set both test DSNs. Without them, pytest skips the PostgreSQL integration tests.
 
 ```bash
 "$(brew --prefix postgresql@18)/bin/createdb" commercepilot_retail_test
 export COMMERCEPILOT_RETAIL_TEST_ADMIN_DSN='dbname=commercepilot_retail_test'
 export COMMERCEPILOT_RETAIL_TEST_DSN='dbname=commercepilot_retail_test user=commercepilot_retail_app'
 uv run --locked pytest -q
+uv run --locked ruff check src tests
 ```
 
-退出 API 使用 Ctrl+C。停止原生 PostgreSQL 用 `sh scripts/retail-db.sh stop`。
+## Results and limits
 
-[V4.1 完整规格](PROJECT_SPEC.md) · [交付进度](docs/PROGRESS.md)
+- The [M7 evaluation](docs/learning/09-data-eval-hub.md) passed 20 development, 40 frozen holdout, and one regression case offline. The regression used an observed failure involving comma-grouped CNY amounts and verified the fix through the same workflow.
+- The Qwen Plus comparison ran each mode three times on two sample tasks. It passed 17 of 18 trials. One multi-agent campaign trial had a model service error. The two campaign trials with results from all modes agreed on the decision numbers. The sample measures behavior and orchestration cost in those runs.
+- The demand response and price elasticity are fixture assumptions. The engine models single-SKU discounts with explicit caps and a bounded search. A feasible result carries no global optimality guarantee. Replay outcomes are simulated.
+- Cloud services are opt-in through the process environment. See [`.env.example`](.env.example) for model and embedding variables. The demo reads environment variables directly. Configured cloud services receive the corresponding query or knowledge text, so use synthetic inputs only.
+- Keep the demo API on loopback and the PostgreSQL socket private. The [release validation notes](docs/learning/10-clean-checkout-release.md) record the Mac configuration, resource observations, and tested scope.
+
+## License and security
+
+Project source, documentation, and bundled synthetic fixtures are available under the [Apache License 2.0](LICENSE). Installed dependencies retain their own licenses. See the [security policy](SECURITY.md) for private reporting and local deployment boundaries.

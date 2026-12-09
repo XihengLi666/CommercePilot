@@ -1,5 +1,8 @@
 .DS_Store
 .env
+.env.*
+!.env.example
+.idea/
 .venv/
 .commercepilot/
 __pycache__/
