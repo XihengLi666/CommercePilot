@@ -1,5 +1,22 @@
 # CommercePilot 交付进度
 
+## V4.1 M8 · 双语开源交付与干净检出验收 · 2026-12-09
+
+- 发布完整中英文 README、Apache 2.0 许可证和安全说明。README 覆盖架构、原生启动、Golden Demo、动态修订、评测、实验结果和产品限制。
+- 从 GitHub 克隆到独立目录，取入发布候选。使用新虚拟环境和新的业务、评测、测试库。验收环境为 Apple M2、8 GiB、macOS 26.4.1、Python 3.12.16、PostgreSQL 18.7 和 pgvector 0.8.7。
+- 排查修复了空环境中 PostgreSQL 的 locale 启动错误。复现命令、资源观察及许可证核对见 [M8 学习笔记](learning/10-clean-checkout-release.md)。
+
+| 实际命令 | 结果 |
+| --- | --- |
+| `git clone`、`uv python install 3.12`、`uv sync --locked` | 最终退出 0。首次空缓存下载反复重试后主动中止，退出 143。通过本机代理、下载并发二和 120 秒 HTTP 超时重试安装成功。 |
+| `env -i … sh scripts/retail-db.sh start`、`migrate`、`seed`（两次）、`knowledge-ingest`、`health`、`mcp-smoke` | 最终均退出 0。修复前 PostgreSQL 未继承 locale，原生启动退出 1。两次 seed 校验了幂等性。 |
+| `ask`、`promotion`、`campaign`、`ask --agent multi`、模拟复盘、`rag-eval` | 均退出 0。键盘销量 482 件，Golden Demo 三策略通过预算和组合毛利校验，multi 执行三个研究角色。 |
+| `uv run --locked uvicorn` 和 README 的 HTTP 示例 | 工作台、OpenAPI、健康检查、报告与情景读取返回 200。旧提案确认返回 409，新提案确认返回 200。结束时停止 API。 |
+| `python -m commercepilot.eval_hub.runner prepare`、`datasets-import`、`run` | 均退出 0。离线开发集 20/20、冻结留出 40/40、指定回归 1/1。 |
+| `uv run --locked pytest -q`、`uv run --locked ruff check src tests`、`sh -n scripts/retail-db.sh`、`git diff --check`、`sh scripts/retail-db.sh stop` | 均退出 0。50 项测试通过，含 PostgreSQL 集成测试，原生数据库已停止。 |
+
+M8 验收通过，V4.1 里程碑交付完成。真实模型表现沿用 M7 记录。
+
 ## V4.1 M7 · Data Hub、Eval Hub 与失败回归 · 2026-12-09
 
 - 新增运行列表、按 owner 提交反馈、结构化 Trace 查看，以及隔离的版本化数据集、逐次试验、审阅和 Bad Case 生命周期。工作流和检索沿用现有入口，评分使用独立成交 SQL、冻结政策和库存、预算与三情景的整数重算。
@@ -180,9 +197,3 @@ M1 收尾完成。下一阶段为 M2 的逐日模拟、三策略和三情景、�
 | `ruff check src tests`、`sh -n scripts/retail-db.sh`、`git diff --check` | 退出 0 |
 
 实际 HTTP 验收确认`/health` 与 `/snapshots/current` 返回 200，快照已记录 run_id。本机总内存 8 GiB，验收时 macOS 报告系统可用内存比例 36%，swap 已用约 7.1 GiB。这是全机单次观察，包含其他进程，未测得应用峰值。
-
-## V4.1 后续里程碑
-
-| 阶段 | 待验收 |
-| --- | --- |
-| M8 | 干净环境复现、CLI/可选界面、开源交付 |
